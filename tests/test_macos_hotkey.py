@@ -2,6 +2,7 @@
 
 import importlib.util
 import sys
+from importlib.machinery import SourceFileLoader
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -44,7 +45,9 @@ def test_pynput_right_ctrl_tap_and_hold(monkeypatch):
         mouse=mouse,
     ))
     spec = importlib.util.spec_from_file_location(
-        "mic_gate_macos_test", VOICE_BRIDGE / "mic-gate.pyw")
+        "mic_gate_macos_test", VOICE_BRIDGE / "mic-gate.pyw",
+        loader=SourceFileLoader("mic_gate_macos_test", str(VOICE_BRIDGE / "mic-gate.pyw")),
+    )
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     mod._input_listeners = []

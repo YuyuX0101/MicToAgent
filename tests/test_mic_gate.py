@@ -6,6 +6,7 @@ Copyright 2026 MicToAgent contributors
 
 import importlib.util
 import sys
+from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
 import pytest
@@ -17,7 +18,9 @@ sys.path.insert(0, str(VOICE_BRIDGE))
 @pytest.fixture()
 def mg(monkeypatch):
     spec = importlib.util.spec_from_file_location(
-        "mic_gate", VOICE_BRIDGE / "mic-gate.pyw")
+        "mic_gate", VOICE_BRIDGE / "mic-gate.pyw",
+        loader=SourceFileLoader("mic_gate", str(VOICE_BRIDGE / "mic-gate.pyw")),
+    )
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     syncs = []

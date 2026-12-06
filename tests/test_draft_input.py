@@ -202,6 +202,7 @@ def test_dsh_paste_skips_when_not_foreground(monkeypatch):
 
 
 def test_kimi_dialog_steer_shortcut(monkeypatch):
+    monkeypatch.setattr(d, "_snapshot_has_image", lambda snap: False)
     _stub_ready(monkeypatch)
     keys = []
     monkeypatch.setattr(d, "_snapshot_clipboard", lambda: [])

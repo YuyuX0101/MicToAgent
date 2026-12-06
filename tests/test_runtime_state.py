@@ -113,10 +113,12 @@ def test_panel_ui_dist_built():
 def _load_panel_module(monkeypatch, tmp_path):
     """以临时状态目录加载 panel.pyw（只取逻辑，不创建窗口）。"""
     import importlib.util
+    from importlib.machinery import SourceFileLoader
 
     monkeypatch.setattr("runtime_state.bridge_dir", lambda: tmp_path)
     spec = importlib.util.spec_from_file_location(
-        "mict_panel", VOICE_BRIDGE / "panel.pyw"
+        "mict_panel", VOICE_BRIDGE / "panel.pyw",
+        loader=SourceFileLoader("mict_panel", str(VOICE_BRIDGE / "panel.pyw")),
     )
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
