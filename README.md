@@ -4,7 +4,7 @@
 
 把麦克风说的话识别成文字，打进当前 agent 会话。语音只进不出，回复在目标界面里看。识别全部在本地跑，不把录音发到第三方云。
 
-支持 **Kimi Code Web、Codex Windows 桌面版和 DeepSeek Harness**。点按 **右 Ctrl** 开关常听，长按 **右 Ctrl** 说话，松开后投递。
+支持 **Kimi Code Web、Codex 桌面版（Windows / macOS）和 DeepSeek Harness**。点按 **右 Ctrl** 开关常听，长按 **右 Ctrl** 说话，松开后投递。
 
 > 非官方项目，与 Moonshot AI 无隶属关系。"Kimi" 商标归 Moonshot AI 所有。本工具不收集账号、不转发语音。
 
@@ -32,7 +32,7 @@
 
 | 项 | 要求 |
 | --- | --- |
-| 系统 | Windows 10 / 11（64 位）；面板依赖 WebView2 运行时（Win11 自带，Win10 一般已预装） |
+| 系统 | Windows 10 / 11（64 位，面板用 WebView2）；macOS 12+（面板用系统 WebKit，Apple Silicon / 兼容的 Intel Mac） |
 | CPU | 纯 CPU 推理，**不需要 GPU**；建议 4 核及以上（识别默认占 4 线程） |
 | 内存 | 可用 ≥ 4 GB（两个识别模型常驻内存约 1.5 GB） |
 | 磁盘 | 模型约 1.2 GB，连同 Python 依赖预留约 2 GB |
@@ -69,11 +69,26 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\create-desktop-short
 
 模型也可以按 [`models/README.md`](models/README.md)（[English](models/README.en.md)）手动下载：GitHub Release 在国内若失败，自行下载后保持目录名一致放进 `models/`。
 
+## macOS 安装
+
+先按上面的「第 1 步」启动 Kimi Web，再在仓库目录执行（zsh）：
+
+```zsh
+git clone https://github.com/YuyuX0101/MicToAgent.git
+cd MicToAgent
+cp voice-bridge/config.example.json voice-bridge/config.json
+./scripts/setup-macos.sh
+```
+
+脚本会创建 `.venv`、安装依赖和模型，并生成 **`~/Applications/MicToAgent.app`**。双击这个 App 即可后台启动，不会弹终端。要开机自启，可执行 `./scripts/setup-macos.sh --autostart`，或在面板设置里打开「开机自启」（使用 LaunchAgent）。
+
+首次使用请按系统提示允许：**麦克风、输入监听、辅助功能、自动化 / Apple Events**。这些权限分别用于收音、全局右 Ctrl、读取会话和触发原生发送操作。你仍然只需长按右 Ctrl；`Cmd+Alt+L` 是程序内部读取 Codex 会话链接时自动调用的组合键，不需要你按。
+
 ## 用起来
 
 - **发送方式**（控制面板随时切）：**快速发送**自动投递，**对话框发送**粘贴后自动发送，**输入对话框**只填入草稿。使用后两种方式时，请把目标应用切到前台，并把光标放进会话输入框。
-- **Codex**：在面板选择「Codex」或「自动」，打开 Codex 桌面端的已有会话，按住右 Ctrl 说话。快速发送通过原生队列直接提交文字和截图，不经过输入框；忙时调用这条消息的「插话」操作。只有对话框发送和输入对话框需要先点底部输入框。
-- **Codex 原生启动**：直接使用 Codex 自己的桌面或开始菜单入口，不需要专用启动器。Codex 和 MicToAgent 谁先启动都可以；MicToAgent 不接管 App Server，也不修改 Codex 的权限配置。
+- **Codex**：在面板选择「Codex」或「自动」，打开 Codex 桌面端的已有会话，按住右 Ctrl 说话。快速发送通过原生队列直接提交文字和截图，不经过输入框；忙时调用这条消息的「插话」操作。只有对话框发送和输入对话框需要先点底部输入框。Windows 内部调用 `Ctrl+Alt+L`，macOS 内部调用 `Cmd+Alt+L` 读取会话链接，均不需要用户操作。
+- **Codex 原生启动**：直接使用 Codex 自己的桌面或开始菜单入口（macOS 可双击官方 App），不需要专用启动器。Codex 和 MicToAgent 谁先启动都可以；MicToAgent 不接管 App Server，也不修改 Codex 的权限配置。
 - **配图**：使用 Kimi Web 或 Codex 时，截图到剪贴板后直接按住右 Ctrl 提问。剪贴板里的单张图片会随语音一起提交。剪贴板里是文字或文件列表时，只发送语音。
 - **运行中插话**：Kimi Web 的快速发送和对话框发送都支持插入当前回合。Codex 发送时会使用当前会话提供的插话操作。DSH 的快速发送使用原生插话模式。
 - **热词纠错**：识别听错的词写进 `voice-bridge/hotwords.txt`（一行一词，或 `错误词=>目标词`），热更新，下一句生效。
@@ -90,6 +105,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\create-desktop-short
 | 说话后网页没字 | 浏览器地址栏端口是否等于 `kimi_web_base`（见下）；是否选中了会话；Kimi Web 是否在跑 |
 | 通知「请先切到 Kimi Web」或「请先点一下输入框」 | 当前是对话框发送 / 输入对话框：请自己切到 Kimi Web 并点输入框，程序不会代切 |
 | Kimi Web 或 Codex 没有收到图片 | 确认截图已复制到剪贴板。复制文件列表不会附带图片 |
+| macOS 右 Ctrl 没反应 | 系统设置里给 MicToAgent 开启「输入监听」；退出并重新启动 App |
+| macOS 找不到会话 / 不能发送 | 开启「辅助功能」和「自动化 / Apple Events」；Codex 使用已有本地会话 |
 | 弹出未运行 / 401 | 是不是忘了 `--dangerous-bypass-auth`；端口是否对齐 |
 | 开了 Clash / 系统代理后连不上本机 | 适配器只打 `127.0.0.1`，已忽略代理；若仍失败看端口是否对齐 |
 
@@ -115,6 +132,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\create-desktop-short
 | `MICTOAGENT_MODELS` | 识别模型目录 | `<项目根>/models` |
 | `KIMI_WEB_BASE` | 覆盖 `config.json` 里的 Kimi Web 地址 | `config.json` 的 `kimi_web_base` |
 | `KIMI_CLI` | 长段整理用的 kimi 可执行文件（可选；没有则长段原文提交） | `%USERPROFILE%\.kimi-code\bin\kimi.exe` |
+| `CODEX_CLI` | Codex 队列接口可执行文件（可选） | 自动查找应用内置资源，找不到再查 PATH |
 
 ## 架构
 

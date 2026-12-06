@@ -1,0 +1,4 @@
+#!/bin/sh
+ROOT=__MICTOAGENT_ROOT__
+export PYTHONUNBUFFERED=1
+exec "$ROOT/.venv/bin/python" "$ROOT/voice-bridge/voice-launcher.pyw"

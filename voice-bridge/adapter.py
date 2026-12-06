@@ -15,7 +15,8 @@ Kimi Web 目标会话 = 浏览器里当前选中的会话（target_resolver 后�
 对话框发送 / 输入对话框走粘贴。Codex 忙时调用本次队列项的原生插话，
 不接管桌面 App Server；Kimi 新建草稿页没有会话 id 时降级为对话框发送。
 
-运行（仓库根目录）：.venv\\Scripts\\python.exe voice-bridge\\adapter.py
+运行（仓库根目录）：Windows 用 .venv\\Scripts\\python.exe，macOS 用
+.venv/bin/python，执行 voice-bridge/adapter.py。
 本机路径可写在仓库根 .env（见 .env.example），不设则按脚本位置解析。
 """
 
@@ -38,6 +39,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from clipboard_image import read_clipboard_image
 from codex_queue import CodexQueueError
 from envutil import bridge_dir, load_dotenv
+from notifications import system_notify
 from runtime_state import (
     SEND_COMPOSE,
     SEND_FAST,
@@ -78,22 +80,14 @@ logger = logging.getLogger("voice-bridge")
 _ready: bool = False
 _last_notice: str = ""
 
-_toaster = None
-
 
 def _notify(text: str) -> None:
-    """桥接级提示弹 Windows 通知（语音只进不出，没有朗读通道，
+    """桥接级提示弹系统通知（语音只进不出，没有朗读通道，
     这些问题不说出来用户会以为指令没发出去）。通知失败不影响主流程。"""
-    global _toaster, _last_notice
+    global _last_notice
     _last_notice = text
     try:
-        if _toaster is None:
-            from windows_toasts import WindowsToaster
-
-            _toaster = WindowsToaster("MicToAgent")
-        from windows_toasts import Toast
-
-        _toaster.show_toast(Toast([text]))
+        system_notify(text)
     except Exception as e:
         logger.debug("系统通知失败: %s", e)
 

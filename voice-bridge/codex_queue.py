@@ -9,13 +9,18 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import os
 import queue
+import shutil
 import subprocess
+import sys
 import threading
 import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
+
+from platform_compat import popen_kwargs
 
 logger = logging.getLogger("voice-bridge.codex-queue")
 
@@ -36,8 +41,28 @@ class QueuedMessage:
 
 
 def bundled_cli_path(image_path: str) -> Path | None:
+    override = os.environ.get("CODEX_CLI")
+    if override:
+        candidate = Path(override).expanduser()
+        return candidate if candidate.is_file() else None
     if not image_path:
         return None
+    if sys.platform == "darwin":
+        source = Path(image_path)
+        if ".app" in str(source):
+            bundle = source
+            while bundle.name and bundle.suffix != ".app" and bundle.parent != bundle:
+                bundle = bundle.parent
+            if bundle.suffix == ".app":
+                for candidate in (
+                    bundle / "Contents" / "Resources" / "codex",
+                    bundle / "Contents" / "Resources" / "codex-cli",
+                    bundle / "Contents" / "Resources" / "bin" / "codex",
+                ):
+                    if candidate.is_file():
+                        return candidate
+        discovered = shutil.which("codex")
+        return Path(discovered) if discovered else None
     candidate = Path(image_path).parent / "resources" / "codex.exe"
     return candidate if candidate.is_file() else None
 
@@ -74,7 +99,7 @@ class CodexQueue:
                 encoding="utf-8",
                 errors="replace",
                 bufsize=1,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                **popen_kwargs(),
             )
         except OSError as exc:
             raise CodexQueueError("无法启动 Codex 原生队列接口，语音没有发出去") from exc

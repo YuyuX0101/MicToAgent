@@ -29,12 +29,12 @@ gate.state 三个值：
 
 默认关门：语音助手启动后，不按键时任何声音都进不了 VAD。
 
-实现说明：按键检测用 Win32 GetAsyncKeyState 轮询（50ms），
-不用全局钩子——钩子的事件名在不同键盘/驱动下不稳定
-（右 Ctrl 可能被报成 'ctrl' 导致松开事件丢失），轮询原始按键状态最可靠。
+实现说明：Windows 用 Win32 GetAsyncKeyState 轮询（50ms），macOS 用
+pynput 键盘/鼠标监听。两边都使用同一套边沿触发与点按/长按状态机。
 
 运行（由 voice-launcher.pyw 在全部就绪后拉起）：
-    .venv\\Scripts\\pythonw.exe voice-bridge\\mic-gate.pyw
+    Windows: .venv\\Scripts\\pythonw.exe voice-bridge\\mic-gate.pyw
+    macOS:   .venv/bin/python voice-bridge/mic-gate.pyw
 """
 
 import ctypes
@@ -48,7 +48,8 @@ import time
 import pystray
 from PIL import Image
 
-from envutil import bridge_dir, project_root
+from envutil import bridge_dir
+from platform_compat import create_mutex, popen_kwargs, venv_python
 from runtime_state import consume_gate_cmd, open_or_show_panel, stop_requested
 
 BASE_DIR = bridge_dir()
@@ -86,11 +87,11 @@ DUAL_VKS = [vk for vk in PTT_VKS if vk in TOGGLE_VKS]
 PURE_PTT_VKS = [vk for vk in PTT_VKS if vk not in TOGGLE_VKS]
 PURE_TOGGLE_VKS = [vk for vk in TOGGLE_VKS if vk not in PTT_VKS]
 
-_GetAsyncKeyState = ctypes.windll.user32.GetAsyncKeyState
+_GetAsyncKeyState = ctypes.windll.user32.GetAsyncKeyState if os.name == "nt" else None
 
 
 def _key_down(vk: int) -> bool:
-    return bool(_GetAsyncKeyState(vk) & 0x8000)
+    return bool(_GetAsyncKeyState and _GetAsyncKeyState(vk) & 0x8000)
 
 
 _lock = threading.Lock()
@@ -241,12 +242,72 @@ def _release_dual(kind: str) -> None:
         _sync()
 
 
+_input_listeners = []
+
+
+def _start_darwin_inputs() -> None:
+    from pynput import keyboard, mouse
+
+    key_map = {
+        keyboard.KeyCode(vk=62): VK_MAP["right ctrl"],
+        keyboard.KeyCode(vk=59): VK_MAP["left ctrl"],
+        keyboard.KeyCode(vk=101): VK_MAP["f9"],
+    }
+    mouse_map = {mouse.Button.x1: VK_MAP["mouse x1"], mouse.Button.x2: VK_MAP["mouse x2"]}
+    all_vks = PURE_PTT_VKS + PURE_TOGGLE_VKS + DUAL_VKS
+    prev = {vk: False for vk in all_vks}
+    dual_down_since = {}
+
+    def update(vk: int, down: bool) -> None:
+        if vk not in prev or prev[vk] == down:
+            return
+        now = time.monotonic()
+        if vk in PURE_PTT_VKS:
+            if down:
+                _ptt_down()
+            else:
+                _ptt_up()
+        elif vk in PURE_TOGGLE_VKS and down:
+            _toggle()
+        elif vk in DUAL_VKS:
+            if down:
+                dual_down_since[vk] = now
+                _ptt_down()
+            else:
+                since = dual_down_since.pop(vk, now)
+                _release_dual(_dual_release_kind(since, now))
+        prev[vk] = down
+
+    def key_event(key, down: bool) -> None:
+        vk = key_map.get(key)
+        if vk is not None:
+            update(vk, down)
+
+    def click_event(_x, _y, button, pressed: bool) -> None:
+        vk = mouse_map.get(button)
+        if vk is not None:
+            update(vk, pressed)
+
+    listeners = [
+        keyboard.Listener(
+            on_press=lambda key: key_event(key, True),
+            on_release=lambda key: key_event(key, False),
+        ),
+        mouse.Listener(on_click=click_event),
+    ]
+    for listener in listeners:
+        listener.start()
+    _input_listeners.extend(listeners)
+
+
 def _poll_loop() -> None:
     """轮询按键状态，边沿触发。双模键：按下即开收音（长按不丢开头），
     松开时按持有时长区分点按（切换常听）和长按（结束说话）。
     同循环驱动托盘说话动画：开门且 VAD 检出真实语音时循环换帧。"""
+    if sys.platform == "darwin":
+        _start_darwin_inputs()
     all_vks = PURE_PTT_VKS + PURE_TOGGLE_VKS + DUAL_VKS
-    prev = {vk: _key_down(vk) for vk in all_vks}
+    prev = {} if sys.platform == "darwin" else {vk: _key_down(vk) for vk in all_vks}
     dual_down_since: dict[int, float] = {}
     anim_tick = 0
     anim_active = False
@@ -305,7 +366,13 @@ def _poll_loop() -> None:
 
 
 def _quit_tray() -> None:
-    """先注销托盘图标再退出，避免 Explorer 留下幽灵图标。"""
+    """先停止全局输入监听并注销托盘图标再退出。"""
+    for listener in _input_listeners:
+        try:
+            listener.stop()
+        except Exception:
+            pass
+    _input_listeners.clear()
     icon = _icon
     if icon is None:
         return
@@ -325,9 +392,8 @@ def _on_full_stop(icon, item) -> None:
     直接用 pythonw 启动，不经过 powershell，避免退出时闪现终端窗口。
     """
     launcher = BASE_DIR / "voice-launcher.pyw"
-    pythonw = project_root() / ".venv" / "Scripts" / "pythonw.exe"
-    subprocess.Popen([str(pythonw), str(launcher), "--stop"],
-                     creationflags=subprocess.CREATE_NO_WINDOW)
+    subprocess.Popen([str(venv_python(gui=True)), str(launcher), "--stop"],
+                     **popen_kwargs())
 
 
 def _open_panel(icon=None, item=None) -> None:
@@ -336,9 +402,9 @@ def _open_panel(icon=None, item=None) -> None:
 
 def main() -> None:
     global _icon, _MUTEX
-    # 单实例保护：两个实例同时轮询会导致一次按键触发两次切换（等于没切）
-    _MUTEX = ctypes.windll.kernel32.CreateMutexW(None, False, "MicToAgent-mic-gate")
-    if ctypes.windll.kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
+    # 单实例保护：两个实例同时监听会导致一次按键触发两次切换（等于没切）
+    created, _MUTEX = create_mutex("MicToAgent-mic-gate")
+    if not created:
         return
     t = threading.Thread(target=_poll_loop, daemon=True)
     t.start()

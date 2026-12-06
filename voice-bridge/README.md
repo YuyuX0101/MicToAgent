@@ -97,6 +97,22 @@ voice-core、mic-gate、控制面板；已在运行→打开控制面板。停�
 .\.venv\Scripts\python.exe voice-bridge\adapter.py
 ```
 
+## macOS 平台适配
+
+macOS 复用 voice-core、adapter、targets 与 panel-ui，仅替换系统边界：
+
+- `platform_compat.py` — `.venv/bin/python`、POSIX 子进程参数与文件锁、进程枚举/终止；Windows 仍用原来的 Win32 mutex 与 taskkill。
+- `notifications.py` — macOS 用 `osascript display notification`，Windows 用 windows-toasts。
+- `mic-gate.pyw` — macOS 用 `pynput` 键盘/鼠标监听（右 Ctrl=62、左 Ctrl=59、F9=101），复用同一套点按/长按状态机；需要「输入监听」权限。
+- `darwin_input.py` / `clipboard_image.py` — `NSPasteboard` 读取与恢复剪贴板，支持 PNG / TIFF / JPEG 单图；文本、文件列表和混合内容忽略。键盘发送时 Ctrl 语义映射为 macOS 的 Cmd。
+- `target_resolver.py` — 只读 AppleScript 查询前台应用和 Chrome/Edge 活动标签页 URL；`targets/dsh.py` 在 macOS 用 `lsof` 与 `ps` 发现 Host 端口。
+- `mac_accessibility.py` — 用 AXUIElement 查输入框、发送按钮与 Codex 队列项；只用角色/名称，不依赖 PyObjC 尚未支持的 `AXValueGetValue`。需要「辅助功能」权限；浏览器和 Codex 会话读取还需要「自动化 / Apple Events」。
+- `runtime_state.py` — macOS 自启写 `~/Library/LaunchAgents/com.mictoagent.launcher.plist`，面板 `panel.pyw` 和 `voice-launcher.pyw` 复用 pywebview 原生 WebKit。
+
+安装运行 `./scripts/setup-macos.sh`：创建 `.venv`、安装 requirements 里的 Darwin 依赖和模型，并生成 `~/Applications/MicToAgent.app`。模板在 `packaging/macos/MicToAgent.app/`，实际 App 在 `build/`（已 gitignore）。双击 App 不弹终端；`--autostart` 会同时安装 LaunchAgent。
+
+macOS 队列直发复用 `codex_queue.py`：CLI 优先取 `CODEX_CLI`，其次查应用包 `Contents/Resources/codex` 等位置，最后查 PATH。读取 Codex 会话链接用 `Cmd+Alt+L`，发送/粘贴时原 Ctrl 语义映射为 Cmd。macOS 专属模拟测试在 `tests/test_macos_*.py`，覆盖协议、剪贴板、热键、AX 和 LaunchAgent；GitHub Actions 在 `windows-latest` 与 `macos-latest` 都运行全量测试。CI 不替代本机原生源码识别、权限弹窗和真实会话验收。
+
 ## 投递目标（targets/ 适配层）
 
 adapter.py 不直接认识具体目标应用：投递目标抽象成 `targets/base.py` 的

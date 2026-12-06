@@ -18,6 +18,8 @@ from __future__ import annotations
 import ctypes
 import logging
 import re
+import subprocess
+import sys
 import threading
 from ctypes import wintypes
 from urllib.parse import urlparse
@@ -104,8 +106,73 @@ def classify_omnibox(omnibox_value: str, port: int) -> tuple[str, str | None]:
     return "away", None
 
 
+_DARWIN_BROWSERS = ("Google Chrome", "Microsoft Edge")
+
+
+def _run_osascript(script: str, timeout: float = 2) -> str:
+    try:
+        result = subprocess.run(
+            ["osascript", "-e", script], capture_output=True, text=True,
+            timeout=timeout, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    if result.returncode != 0:
+        return ""
+    return result.stdout.strip()
+
+
+def _darwin_front_app() -> tuple[str, str, str]:
+    script = '''tell application "System Events"
+  set frontApp to first process whose frontmost is true
+  set appName to name of frontApp
+  set appPath to POSIX path of application file of frontApp
+  set winTitle to ""
+  try
+    set winTitle to name of front window of frontApp
+  end try
+  return appName & linefeed & appPath & linefeed & winTitle
+end tell'''
+    parts = _run_osascript(script).splitlines()
+    if len(parts) < 2:
+        return "", "", ""
+    return parts[0], parts[1], parts[2] if len(parts) > 2 else ""
+
+
+def _darwin_browser_url(app_name: str) -> str:
+    return _run_osascript(
+        f'tell application "{app_name}" to return URL of active tab of front window'
+    )
+
+
+def _darwin_browser_urls() -> list[str]:
+    front_name, _, _ = _darwin_front_app()
+    names = list(_DARWIN_BROWSERS)
+    if front_name in names:
+        names.remove(front_name)
+        names.insert(0, front_name)
+    urls = []
+    for name in names:
+        url = _darwin_browser_url(name)
+        if url:
+            urls.append(url)
+    return urls
+
+
+def foreground_window_id() -> int:
+    if sys.platform == "darwin":
+        name, _, _ = _darwin_front_app()
+        return 1 if name else 0
+    if not hasattr(ctypes, "windll"):
+        return 0
+    return int(ctypes.windll.user32.GetForegroundWindow() or 0)
+
+
 def window_process_path(hwnd: int) -> str:
-    """返回窗口所属进程的镜像路径。"""
+    """返回前台窗口所属进程或应用包路径。"""
+    if sys.platform == "darwin":
+        _, path, _ = _darwin_front_app()
+        return path
     if not hwnd or not hasattr(ctypes, "windll"):
         return ""
     user32 = ctypes.windll.user32
@@ -162,6 +229,11 @@ def foreground_kimi_state(port: int) -> tuple[str, str | None]:
 
     返回 classify_omnibox 的三态。前台不是 Chrome/Edge 时为 ("away", None)。
     """
+    if sys.platform == "darwin":
+        name, _, _ = _darwin_front_app()
+        if name not in _DARWIN_BROWSERS:
+            return "away", None
+        return classify_omnibox(_darwin_browser_url(name), port)
     if not _HAS_UIA or not hasattr(ctypes, "windll"):
         return "away", None
     fg = ctypes.windll.user32.GetForegroundWindow()
@@ -199,15 +271,15 @@ class FollowUiResolver:
 
     @property
     def available(self) -> bool:
-        return _HAS_UIA
+        return _HAS_UIA or sys.platform == "darwin"
 
     @property
     def port(self) -> int:
         return self._port
 
     def start(self) -> None:
-        if not _HAS_UIA:
-            logger.warning("UIA 不可用，无法跟随选中会话（将一直提示先选中会话）")
+        if not self.available:
+            logger.warning("窗口自动化不可用，无法跟随选中会话（将一直提示先选中会话）")
             return
         if self._thread is None:
             self._thread = threading.Thread(
@@ -239,10 +311,18 @@ class FollowUiResolver:
         """同步刷新一次（实测约 25ms）。语音文字到达适配器时调用：
         文字到达必然晚于用户切换会话好几秒，当场刷新保证
         「刚切换完就说话」也进正确的会话。"""
-        if _HAS_UIA:
+        if self.available:
             self._poll_once()
 
     def _loop(self) -> None:
+        if sys.platform == "darwin":
+            while not self._stop.is_set():
+                try:
+                    self._poll_once()
+                except Exception as e:
+                    logger.debug("跟随轮询异常: %s", e)
+                self._stop.wait(self._interval)
+            return
         import comtypes
 
         comtypes.CoInitialize()
@@ -262,9 +342,12 @@ class FollowUiResolver:
             sid: str | None = None
             base: str | None = None
             on_web = False
-            for hwnd in _enum_browser_hwnds():
-                found_base, found_sid = extract_base_and_sid(
-                    _read_omnibox(hwnd), self._port)
+            if sys.platform == "darwin":
+                urls = _darwin_browser_urls()
+            else:
+                urls = [_read_omnibox(hwnd) for hwnd in _enum_browser_hwnds()]
+            for url in urls:
+                found_base, found_sid = extract_base_and_sid(url, self._port)
                 if found_sid:
                     sid, base = found_sid, found_base
                     on_web = True

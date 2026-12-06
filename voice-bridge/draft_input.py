@@ -4,7 +4,7 @@ SPDX-License-Identifier: Apache-2.0
 Copyright 2026 MicToAgent contributors
 
 不激活浏览器、不代点输入框。键只打给当前前台：调用方必须保证用户正看着
-Kimi Web 且光标已在输入框里。否则返回错误码，由适配器弹 Windows 通知，
+Kimi Web 且光标已在输入框里。否则返回错误码，由适配器弹系统通知，
 不重试（语音提交非幂等）。
 
 剪贴板里若已有图片，先 Ctrl+V 把图贴进输入框，再写入识别文字并粘贴，
@@ -15,16 +15,18 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import sys
 import time
 from collections.abc import Callable
 from ctypes import wintypes
 
 from clipboard_image import clipboard_sequence
-from target_resolver import auto, foreground_kimi_state
+from target_resolver import auto, foreground_kimi_state, foreground_window_id
 
 logger = logging.getLogger("voice-bridge.draft")
 
 _HAS_WIN = hasattr(ctypes, "windll")
+_HAS_DARWIN = sys.platform == "darwin"
 
 _CF_BITMAP = 2
 _CF_DIB = 8
@@ -117,6 +119,11 @@ def is_composer_focus(
 
 
 def _send_keys(*vks: int) -> None:
+    if _HAS_DARWIN:
+        from darwin_input import send_keys
+
+        send_keys(*vks)
+        return
     user32 = ctypes.windll.user32
     for vk in vks:
         user32.keybd_event(vk, 0, 0, 0)
@@ -167,8 +174,12 @@ def _dup_hglobal(handle: int) -> int | None:
     return int(newh)
 
 
-def _snapshot_clipboard() -> list[tuple[int, int]]:
-    """复制当前剪贴板各格式的一份句柄（调用方负责在 restore 时移交或释放）。"""
+def _snapshot_clipboard() -> list[tuple[int, int]] | list[tuple[str, bytes]]:
+    """复制当前剪贴板内容，Windows 返回句柄，macOS 返回类型与数据。"""
+    if _HAS_DARWIN:
+        from darwin_input import snapshot_clipboard
+
+        return snapshot_clipboard()
     if not _HAS_WIN:
         return []
     user32 = ctypes.windll.user32
@@ -212,12 +223,21 @@ def _snapshot_clipboard() -> list[tuple[int, int]]:
         user32.CloseClipboard()
 
 
-def _snapshot_has_image(snap: list[tuple[int, int]]) -> bool:
+def _snapshot_has_image(snap) -> bool:
+    if _HAS_DARWIN:
+        from darwin_input import snapshot_has_image
+
+        return snapshot_has_image(snap)
     png = _png_format() if _HAS_WIN else 0
     return any(fmt in (_CF_BITMAP, _CF_DIB, _CF_DIBV5, png) for fmt, _ in snap)
 
 
-def _free_clipboard_snapshot(snap: list[tuple[int, int]]) -> None:
+def _free_clipboard_snapshot(snap) -> None:
+    if _HAS_DARWIN:
+        from darwin_input import free_clipboard_snapshot
+
+        free_clipboard_snapshot(snap)
+        return
     kernel32 = ctypes.windll.kernel32
     kernel32.GlobalFree.argtypes = [wintypes.HGLOBAL]
     gdi32 = ctypes.windll.gdi32
@@ -229,9 +249,12 @@ def _free_clipboard_snapshot(snap: list[tuple[int, int]]) -> None:
             kernel32.GlobalFree(handle)
 
 
-def _restore_clipboard(
-    snap: list[tuple[int, int]], *, expected_sequence: int | None = None,
-) -> None:
+def _restore_clipboard(snap, *, expected_sequence: int | None = None) -> None:
+    if _HAS_DARWIN:
+        from darwin_input import restore_clipboard
+
+        restore_clipboard(snap, expected_sequence=expected_sequence)
+        return
     if not _HAS_WIN:
         return
     user32 = ctypes.windll.user32
@@ -255,6 +278,10 @@ def _restore_clipboard(
 
 
 def _set_clipboard_text(text: str) -> bool:
+    if _HAS_DARWIN:
+        from darwin_input import set_clipboard_text
+
+        return set_clipboard_text(text)
     user32 = ctypes.windll.user32
     kernel32 = ctypes.windll.kernel32
     kernel32.GlobalAlloc.restype = wintypes.HANDLE
@@ -287,6 +314,10 @@ def _set_clipboard_text(text: str) -> bool:
 
 
 def _read_clipboard_text() -> str | None:
+    if _HAS_DARWIN:
+        from darwin_input import read_clipboard_text
+
+        return read_clipboard_text()
     user32 = ctypes.windll.user32
     kernel32 = ctypes.windll.kernel32
     user32.GetClipboardData.restype = wintypes.HANDLE
@@ -315,7 +346,7 @@ def _read_clipboard_text() -> str | None:
 
 def copy_codex_chat_link(hwnd: int, parse: Callable[[str], str | None]) -> str | None:
     """用 Codex 的复制链接快捷键读取会话，并按剪贴板序号恢复原内容。"""
-    if not _HAS_WIN or not hwnd or _foreground_hwnd() != hwnd:
+    if not (_HAS_WIN or _HAS_DARWIN) or not hwnd or _foreground_hwnd() != hwnd:
         return None
     initial = clipboard_sequence()
     if initial is None:
@@ -325,8 +356,14 @@ def copy_codex_chat_link(hwnd: int, parse: Callable[[str], str | None]) -> str |
     try:
         if clipboard_sequence() != initial or _foreground_hwnd() != hwnd:
             return None
-        if not snap and ctypes.windll.user32.CountClipboardFormats():
-            return None
+        if not snap:
+            if _HAS_DARWIN:
+                from darwin_input import format_count
+
+                if format_count():
+                    return None
+            elif ctypes.windll.user32.CountClipboardFormats():
+                return None
         _send_keys(_VK_CONTROL, _VK_ALT, _VK_L)
         deadline = time.monotonic() + 0.65
         while time.monotonic() < deadline and _foreground_hwnd() == hwnd:
@@ -381,6 +418,10 @@ def _control_root_hwnd(ctrl) -> int:
 
 
 def _composer_focused(fg_hwnd: int, browser: bool = True) -> bool:
+    if _HAS_DARWIN:
+        from mac_accessibility import focused_composer
+
+        return focused_composer(browser=browser)
     if auto is None or not fg_hwnd:
         return False
     try:
@@ -413,6 +454,8 @@ def _composer_focused(fg_hwnd: int, browser: bool = True) -> bool:
 
 
 def _foreground_hwnd() -> int:
+    if _HAS_DARWIN:
+        return foreground_window_id()
     if not _HAS_WIN:
         return 0
     return int(ctypes.windll.user32.GetForegroundWindow() or 0)
@@ -434,7 +477,7 @@ def _paste_flow(
     """粘贴主流程：前台判定 → 确认输入框焦点 →
     剪贴板有图先贴图 → 贴文字 → submit 时按发送键 → 尽量恢复剪贴板。
     返回 ok / not_foreground / not_composer / clipboard / unavailable。"""
-    if not _HAS_WIN or not text:
+    if not (_HAS_WIN or _HAS_DARWIN) or not text:
         return UNAVAILABLE
 
     inited = False

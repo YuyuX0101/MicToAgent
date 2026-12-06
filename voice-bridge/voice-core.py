@@ -60,6 +60,7 @@ import numpy as np
 logger = logging.getLogger("voice-core")
 
 from envutil import bridge_dir, models_dir, project_root
+from notifications import system_notify
 
 BASE = bridge_dir()                             # voice-bridge 目录
 PROJ = project_root()                           # 项目根（.venv / logs 所在）
@@ -966,20 +967,12 @@ class Recognizer(threading.Thread):
             self._result_queue.put((turn_id, chunk_idx, kind, text))
 
 
-_toaster = None
-
-
 def _win_notify(text: str) -> None:
-    """voice-core → 适配器 POST 失败时弹 Windows 通知。
+    """voice-core → 适配器 POST 失败时弹系统通知。
     适配器自己的通知覆盖 kimi web 没开 / 没选中会话 / 草稿页失败等；
     本函数只覆盖「适配器根本没收到」这一层。通知失败不影响主流程。"""
-    global _toaster
     try:
-        if _toaster is None:
-            from windows_toasts import WindowsToaster
-            _toaster = WindowsToaster("MicToAgent")
-        from windows_toasts import Toast
-        _toaster.show_toast(Toast([text]))
+        system_notify(text)
     except Exception:
         pass
 

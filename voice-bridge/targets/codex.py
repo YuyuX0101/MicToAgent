@@ -7,6 +7,7 @@ Copyright 2026 MicToAgent contributors
 from __future__ import annotations
 
 import logging
+import sys
 import time
 from pathlib import PureWindowsPath
 from urllib.parse import urlsplit
@@ -42,6 +43,13 @@ _QUEUE_PENDING = "queue_pending"
 
 
 def is_codex_process(image_path: str) -> bool:
+    if sys.platform == "darwin":
+        normalized = image_path.replace("\\", "/").rstrip("/")
+        return (
+            normalized.endswith(("/Codex.app", "/ChatGPT.app"))
+            or "/Codex.app/Contents/MacOS/" in normalized
+            or "/ChatGPT.app/Contents/MacOS/" in normalized
+        )
     parts = PureWindowsPath(image_path).parts
     if len(parts) < 4:
         return False
@@ -111,6 +119,23 @@ def _invoke_queued(hwnd: int, thread_id: str, position: int, text: str) -> str:
     while time.monotonic() < deadline:
         if _foreground_hwnd() != hwnd:
             return _QUEUE_PENDING
+        if sys.platform == "darwin":
+            from mac_accessibility import press, queued_action
+
+            try:
+                action = queued_action(position, text)
+                if action is not None:
+                    if copy_codex_chat_link(hwnd, thread_id_from_link) != thread_id:
+                        return _QUEUE_PENDING
+                    if not press(action):
+                        return _QUEUE_PENDING
+                    logger.info("已触发本次 Codex 队列项的原生插话操作")
+                    return OK
+            except Exception:
+                logger.debug("Codex 队列项插话操作不可用", exc_info=True)
+                return _QUEUE_PENDING
+            time.sleep(0.05)
+            continue
         try:
             group = _queued_group(hwnd, position, text)
             action = _queued_action(group) if group is not None else None
@@ -141,6 +166,10 @@ def _is_composer(control) -> bool:
 
 
 def _composer(hwnd: int):
+    if sys.platform == "darwin":
+        from mac_accessibility import find_composer, focused_composer_element
+
+        return focused_composer_element(_COMPOSER_LABELS) or find_composer(_COMPOSER_LABELS)
     if auto is None or not hwnd:
         return None
     control = auto.GetFocusedControl()
@@ -158,8 +187,22 @@ def _composer(hwnd: int):
     return None
 
 
+def _ax_identity(node) -> tuple:
+    return node.role, node.name, node.frame
+
+
 def _prepare_fast(hwnd: int) -> str | None:
     """只在当前 Codex 窗口寻找唯一可见的主输入框。"""
+    if sys.platform == "darwin":
+        from mac_accessibility import focus_element
+
+        node = _composer(hwnd)
+        if node is None or _foreground_hwnd() != hwnd:
+            return NOT_COMPOSER
+        draft = node.value.strip()
+        if draft and draft != node.name:
+            return _DRAFT_PRESENT
+        return None if focus_element(node) else NOT_COMPOSER
     if auto is None or not hwnd:
         return NOT_COMPOSER
     try:
@@ -201,6 +244,11 @@ def _prepare_fast(hwnd: int) -> str | None:
 
 
 def _focus_identity(hwnd: int) -> tuple | None:
+    if sys.platform == "darwin":
+        from mac_accessibility import focused_composer_element
+
+        node = focused_composer_element(_COMPOSER_LABELS)
+        return _ax_identity(node) if node is not None else None
     try:
         control = _composer(hwnd)
         if control:
@@ -212,6 +260,26 @@ def _focus_identity(hwnd: int) -> tuple | None:
 
 def _submit(hwnd: int, identity: tuple) -> str:
     """按编辑器旁的发送操作；排队时走单次插话快捷键。"""
+    if sys.platform == "darwin":
+        from mac_accessibility import composer_submit, press
+
+        try:
+            node = _composer(hwnd)
+            action = composer_submit(node, _SEND_LABELS, _QUEUE_LABELS) if node else None
+            if action is None:
+                return _DRAFT_ONLY
+            if _foreground_hwnd() != hwnd or _focus_identity(hwnd) != identity:
+                return NOT_COMPOSER
+            name = action.name.strip().casefold()
+            if name in _QUEUE_LABELS:
+                _send_keys(*submit_key_vks("ctrl+shift+enter"))
+            elif not press(action):
+                return _DRAFT_ONLY
+            logger.info("已触发 Codex 发送操作（%s）", name)
+            return OK
+        except Exception:
+            logger.debug("Codex 发送操作不可用", exc_info=True)
+            return _DRAFT_ONLY
     try:
         control = _composer(hwnd)
         for _ in range(4):

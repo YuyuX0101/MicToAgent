@@ -28,6 +28,9 @@ import hmac
 import json
 import logging
 import os
+import re
+import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -88,6 +91,20 @@ class _MIB_TCPROW_OWNER_PID(ctypes.Structure):
 
 def _list_loopback_listeners() -> list[tuple[int, int]]:
     """返回 [(port, pid)]，仅 127.0.0.1 上的 LISTEN。"""
+    if sys.platform == "darwin":
+        try:
+            result = subprocess.run(
+                ["lsof", "-nP", "-iTCP@127.0.0.1", "-sTCP:LISTEN"],
+                capture_output=True, text=True, timeout=3, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return []
+        out = []
+        for line in result.stdout.splitlines():
+            match = re.match(r"^\S+\s+(\d+)\s+.*TCP\s+127\.0\.0\.1:(\d+)\s+\(LISTEN\)", line)
+            if match:
+                out.append((int(match.group(2)), int(match.group(1))))
+        return out
     if not _HAS_WIN:
         return []
     iphlpapi = ctypes.windll.iphlpapi
@@ -115,6 +132,15 @@ def _list_loopback_listeners() -> list[tuple[int, int]]:
 
 
 def _process_image_path(pid: int) -> str:
+    if sys.platform == "darwin":
+        try:
+            result = subprocess.run(
+                ["ps", "-p", str(pid), "-o", "comm="],
+                capture_output=True, text=True, timeout=2, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+        return result.stdout.strip() if result.returncode == 0 else ""
     if not _HAS_WIN:
         return ""
     kernel32 = ctypes.windll.kernel32
@@ -136,7 +162,7 @@ def _matches_dsh_process(image_path: str, hints: list[str]) -> bool:
     low = (image_path or "").lower()
     if not low:
         return False
-    exe = low.rsplit("\\", 1)[-1]
+    exe = re.split(r"[\\/]", low)[-1]
     return (
         any(str(h).lower() in low for h in hints)
         or "dsh" in exe
@@ -260,6 +286,11 @@ class _CookieSigner:
 
 def _foreground_window() -> tuple[int, str]:
     """(前台 hwnd, 标题)；无前台窗口时 (0, "")。"""
+    if sys.platform == "darwin":
+        from target_resolver import _darwin_front_app
+
+        name, _, title = _darwin_front_app()
+        return (1, title) if name else (0, "")
     if not _HAS_WIN:
         return 0, ""
     user32 = ctypes.windll.user32
@@ -275,6 +306,10 @@ def _foreground_window() -> tuple[int, str]:
 
 
 def _window_process_path(hwnd: int) -> str:
+    if sys.platform == "darwin":
+        from target_resolver import window_process_path
+
+        return window_process_path(hwnd)
     if not _HAS_WIN or not hwnd:
         return ""
     pid = wintypes.DWORD(0)

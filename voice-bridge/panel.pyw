@@ -3,7 +3,7 @@
 SPDX-License-Identifier: Apache-2.0
 Copyright 2026 MicToAgent contributors
 
-窗口本体是 WebView2，UI 源码在 voice-bridge/panel-ui/（React + Tailwind，
+窗口本体是 pywebview（Windows WebView2 / macOS WebKit），UI 源码在 voice-bridge/panel-ui/（React + Tailwind，
 cir-tabs 风格），构建产物 panel-ui/dist 提交入库、运行时直接 file:// 加载。
 本文件只做壳：单实例、无边框直角窗口（DWM 投影；不要开 transparent，
 Windows 上它只能透到 WinForms 灰底，会露出一层壳）、
@@ -15,9 +15,9 @@ JS 不直接发 HTTP：取值/切换全部经 Python 中转，适配器不在时
 
 from __future__ import annotations
 
-import ctypes
 import json
 import subprocess
+import sys
 import time
 import urllib.request
 from pathlib import Path
@@ -25,6 +25,7 @@ from pathlib import Path
 import webview
 
 from envutil import bridge_dir, project_root
+from platform_compat import create_mutex, popen_kwargs, venv_python
 from winstyle import (
     bring_to_front,
     centered_position,
@@ -184,10 +185,9 @@ class PanelApi:
 
 def _quit_all() -> None:
     launcher = BASE / "voice-launcher.pyw"
-    pythonw = PROJ / ".venv" / "Scripts" / "pythonw.exe"
     subprocess.Popen(
-        [str(pythonw), str(launcher), "--stop"],
-        creationflags=subprocess.CREATE_NO_WINDOW,
+        [str(venv_python(gui=True)), str(launcher), "--stop"],
+        **popen_kwargs(),
     )
 
 
@@ -204,7 +204,7 @@ class Panel:
             y=WIN_Y,
             resizable=False,
             frameless=True,
-            shadow=False,  # CS_DROPSHADOW 在区域裁剪后留矩形残边；投影由 style_window 走 DWM
+            shadow=(sys.platform == "darwin"),
             background_color="#fafbfc",
             easy_drag=False,  # 只允许 .pywebview-drag-region 拖动，控件不误触
             js_api=self.api,
@@ -240,7 +240,7 @@ class Panel:
     def run(self) -> None:
         webview.start(
             func=self._watch_cmds,
-            icon=str(PROJ / "voice-assistant.ico"),
+            icon=str(PROJ / ("icon-src.png" if sys.platform == "darwin" else "voice-assistant.ico")),
             private_mode=True,
         )
 
@@ -248,8 +248,8 @@ class Panel:
 def main() -> None:
     global _MUTEX
     set_app_user_model_id("MicToAgent.VoiceAssistant")
-    _MUTEX = ctypes.windll.kernel32.CreateMutexW(None, False, PANEL_MUTEX)
-    if ctypes.windll.kernel32.GetLastError() == 183:
+    created, _MUTEX = create_mutex(PANEL_MUTEX)
+    if not created:
         request_panel_show()
         return
     Panel().run()

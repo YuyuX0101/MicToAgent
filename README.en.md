@@ -4,7 +4,7 @@
 
 Turn microphone speech into text and type it into the current agent session. Voice in only — read the reply in the target UI. Recognition runs entirely on your machine; audio is never sent to a third-party cloud.
 
-Supports **Kimi Code Web, Codex for Windows, and DeepSeek Harness**. Tap **Right Ctrl** to toggle always-listening or hold it to speak and release it to deliver.
+Supports **Kimi Code Web, Codex for Windows and macOS, and DeepSeek Harness**. Tap **Right Ctrl** to toggle always-listening or hold it to speak and release it to deliver.
 
 > Unofficial. Not affiliated with Moonshot AI. "Kimi" is a trademark of Moonshot AI. This tool does not collect accounts or forward audio.
 
@@ -32,7 +32,7 @@ Recognition runs locally — check before installing:
 
 | Item | Requirement |
 | --- | --- |
-| OS | Windows 10 / 11 (64-bit); the panel needs the WebView2 runtime (built into Win11, usually preinstalled on Win10) |
+| OS | Windows 10 / 11 (64-bit, panel uses WebView2); macOS 12+ (panel uses system WebKit, Apple Silicon or a compatible Intel Mac) |
 | CPU | CPU-only inference, **no GPU needed**; 4+ cores recommended (recognition uses 4 threads by default) |
 | RAM | ≥ 4 GB free (the two recognition models stay resident, ~1.5 GB) |
 | Disk | ~1.2 GB for models, ~2 GB total including Python dependencies |
@@ -69,11 +69,26 @@ Double-click "MicToAgent" on the desktop. When the launch card finishes and the 
 
 Models can also be downloaded manually via [`models/README.en.md`](models/README.en.md): if GitHub Releases are unreachable from your network, download them yourself and keep the directory names exactly as documented under `models/`.
 
+## Installing on macOS
+
+Start Kimi Web as in step 1 above, then run in the repository (zsh):
+
+```zsh
+git clone https://github.com/YuyuX0101/MicToAgent.git
+cd MicToAgent
+cp voice-bridge/config.example.json voice-bridge/config.json
+./scripts/setup-macos.sh
+```
+
+The script creates `.venv`, installs dependencies and models, and builds **`~/Applications/MicToAgent.app`**. Double-click the app to launch in the background without opening Terminal. For login startup, run `./scripts/setup-macos.sh --autostart`, or enable it in Settings (implemented with a LaunchAgent).
+
+On first use, allow **Microphone, Input Monitoring, Accessibility, and Automation / Apple Events** when macOS asks. These permissions cover audio capture, the global Right Ctrl key, reading the current conversation, and invoking native submit actions. You still only use Right Ctrl; `Cmd+Alt+L` is called internally to read the Codex conversation link and is not another shortcut you need to press.
+
 ## Daily use
 
 - **Send modes**: **Fast send** delivers automatically, **Dialog send** pastes and submits, and **Compose box** leaves a draft. The last two modes require the target app in the foreground with its conversation input focused.
-- **Codex**: Select Codex or Auto in the panel, open an existing Codex desktop conversation, and hold Right Ctrl to speak. Fast send submits text and images through the native queue without using the editor; during an active turn, it invokes that queue item's Steer action. Only Dialog send and Compose box require focusing the editor.
-- **Codex native launch**: Use the normal Codex desktop or Start menu entry. No special launcher is needed, and either Codex or MicToAgent can start first. MicToAgent neither takes over the App Server nor changes Codex permission settings.
+- **Codex**: Select Codex or Auto in the panel, open an existing Codex desktop conversation, and hold Right Ctrl to speak. Fast send submits text and images through the native queue without using the editor; during an active turn, it invokes that queue item's Steer action. Only Dialog send and Compose box require focusing the editor. The app calls `Ctrl+Alt+L` on Windows or `Cmd+Alt+L` on macOS internally to read the conversation link, so you never need to press those combinations yourself.
+- **Codex native launch**: Use the normal Codex desktop or Start menu entry (or the official app on macOS). No special launcher is needed, and either Codex or MicToAgent can start first. MicToAgent neither takes over the App Server nor changes Codex permission settings.
 - **Images**: In Kimi Web or Codex, copy a single image and speak as usual. MicToAgent attaches the image to your spoken message. Clipboard text and file lists are ignored.
 - **Steering**: Kimi Web supports steering an active turn in both sending modes. Codex uses the current conversation's steering action when available. DSH uses its native steering mode for Fast send.
 - **Hotwords**: words the recognizer keeps getting wrong go into `voice-bridge/hotwords.txt` (one per line, or `wrong=>right`). Hot-reloaded, effective from the next sentence.
@@ -90,6 +105,8 @@ Models can also be downloaded manually via [`models/README.en.md`](models/README
 | Speech never reaches the page | Browser port matches `kimi_web_base` (below); a session is selected; Kimi Web is running |
 | "Switch to Kimi Web" / "Click the input box" notifications | You are on Dialog send / Compose box: switch and click the box yourself — the app will not do it for you |
 | Kimi Web or Codex did not receive the image | Make sure the screenshot was copied as an image rather than a file list |
+| Right Ctrl does nothing on macOS | Allow MicToAgent under Input Monitoring, then quit and reopen the app |
+| macOS cannot find a session or submit | Enable Accessibility and Automation / Apple Events; use an existing local Codex conversation |
 | "Not running" / 401 | Did you forget `--dangerous-bypass-auth`? Is the port aligned? |
 | Local calls fail with Clash / system proxy on | The adapter only talks to `127.0.0.1` and bypasses the proxy; if it still fails, check the port |
 
@@ -115,6 +132,7 @@ Everything else is documented in `config.example.json`. The repo-root `.env` is 
 | `MICTOAGENT_MODELS` | Model directory | `<root>/models` |
 | `KIMI_WEB_BASE` | Overrides `kimi_web_base` from `config.json` | `config.json` value |
 | `KIMI_CLI` | kimi executable for long-text polishing (optional; without it long text is submitted verbatim) | `%USERPROFILE%\.kimi-code\bin\kimi.exe` |
+| `CODEX_CLI` | Codex executable for the queue protocol (optional) | Auto-detect bundled resources, then PATH |
 
 ## Architecture
 

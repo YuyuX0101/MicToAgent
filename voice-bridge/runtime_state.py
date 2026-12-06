@@ -14,14 +14,16 @@ Copyright 2026 MicToAgent contributors
 
 from __future__ import annotations
 
-import ctypes
 import json
 import os
 import subprocess
 import tempfile
 from pathlib import Path
+from xml.sax.saxutils import escape
 
 from envutil import bridge_dir, project_root
+from platform_compat import IS_MACOS, mutex_exists as platform_mutex_exists
+from platform_compat import popen_kwargs, venv_python
 
 SEND_FAST = "fast"
 SEND_DIALOG = "dialog"
@@ -166,32 +168,26 @@ def clear_stop_cmd() -> None:
 
 
 def mutex_exists(name: str) -> bool:
-    if not hasattr(ctypes, "windll"):
-        return False
-    kernel32 = ctypes.windll.kernel32
-    handle = kernel32.OpenMutexW(0x00100000, False, name)  # SYNCHRONIZE
-    if not handle:
-        return False
-    kernel32.CloseHandle(handle)
-    return True
+    return platform_mutex_exists(name)
 
 
 def open_or_show_panel() -> None:
     """已有面板则发显示指令；没有则拉起 panel.pyw。"""
-    try:
-        ctypes.windll.user32.AllowSetForegroundWindow(-1)
-    except Exception:
-        pass
+    if os.name == "nt":
+        import ctypes
+
+        try:
+            ctypes.windll.user32.AllowSetForegroundWindow(-1)
+        except Exception:
+            pass
     request_panel_show()
     if mutex_exists(PANEL_MUTEX):
         return
-    pythonw = project_root() / ".venv" / "Scripts" / "pythonw.exe"
     panel = bridge_dir() / "panel.pyw"
-    creation = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     subprocess.Popen(
-        [str(pythonw), str(panel)],
+        [str(venv_python(gui=True)), str(panel)],
         cwd=str(bridge_dir()),
-        creationflags=creation,
+        **popen_kwargs(),
     )
 
 
@@ -237,6 +233,8 @@ def write_panel_prefs(prefs: dict) -> dict:
 
 
 def startup_shortcut_path() -> Path:
+    if IS_MACOS:
+        return Path.home() / "Library" / "LaunchAgents" / "com.mictoagent.launcher.plist"
     appdata = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
     return (
         Path(appdata)
@@ -249,6 +247,52 @@ def startup_shortcut_path() -> Path:
     )
 
 
+def _set_autostart_darwin(enabled: bool) -> None:
+    path = startup_shortcut_path()
+    if not enabled:
+        try:
+            path.unlink()
+        except OSError:
+            pass
+        return
+    python = venv_python()
+    launcher = bridge_dir() / "voice-launcher.pyw"
+    logs = project_root() / "logs"
+    if not python.is_file():
+        raise FileNotFoundError(f"找不到 {python}")
+    if not launcher.is_file():
+        raise FileNotFoundError(f"找不到 {launcher}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    logs.mkdir(parents=True, exist_ok=True)
+    arguments = "\n".join(f"      <string>{escape(str(value))}</string>" for value in (python, launcher))
+    content = f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+  <dict>
+    <key>Label</key>
+    <string>com.mictoagent.launcher</string>
+    <key>ProgramArguments</key>
+    <array>
+{arguments}
+    </array>
+    <key>WorkingDirectory</key>
+    <string>{escape(str(bridge_dir()))}</string>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <false/>
+    <key>StandardOutPath</key>
+    <string>{escape(str(logs / 'voice-launcher.out.log'))}</string>
+    <key>StandardErrorPath</key>
+    <string>{escape(str(logs / 'voice-launcher.err.log'))}</string>
+  </dict>
+</plist>
+"""
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(content, encoding="utf-8")
+    os.replace(tmp, path)
+
+
 def autostart_enabled() -> bool:
     return startup_shortcut_path().is_file()
 
@@ -258,7 +302,10 @@ def _ps_literal(value: str) -> str:
 
 
 def set_autostart(enabled: bool) -> None:
-    """在当前用户「启动」文件夹写入或删除与桌面快捷方式相同的 .lnk。"""
+    """写入或删除 Windows 启动快捷方式 / macOS LaunchAgent。"""
+    if IS_MACOS:
+        _set_autostart_darwin(enabled)
+        return
     path = startup_shortcut_path()
     if not enabled:
         try:

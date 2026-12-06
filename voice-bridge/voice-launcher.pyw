@@ -3,7 +3,7 @@
 SPDX-License-Identifier: Apache-2.0
 Copyright 2026 MicToAgent contributors
 
-窗口本体是 WebView2，UI 在 panel-ui 里（launcher.html 入口，与控制面板
+窗口本体是 pywebview（Windows WebView2 / macOS WebKit），UI 在 panel-ui 里（launcher.html 入口，与控制面板
 同一套 React + Tailwind cir-tabs 设计语言），构建产物 panel-ui/dist 入库、
 运行时 file:// 直载。本文件只做壳和进程编排：四阶段进度实时推给前端，
 全部就绪后自动关闭，并在此时才拉起 mic-gate（托盘图标）和控制面板。
@@ -25,7 +25,6 @@ Copyright 2026 MicToAgent contributors
        只是最终确认链路通畅，通常立即通过）
 """
 
-import ctypes
 import json
 import os
 import subprocess
@@ -33,12 +32,22 @@ import sys
 import threading
 import time
 import urllib.request
-from ctypes import wintypes
 from pathlib import Path
+
+if os.name == "nt":
+    import ctypes
+    from ctypes import wintypes
 
 import webview
 
 from envutil import bridge_dir, project_root
+from platform_compat import (
+    assistant_pids,
+    create_mutex,
+    popen_kwargs,
+    terminate_pid,
+    venv_python,
+)
 from winstyle import (
     bring_to_front,
     centered_position,
@@ -49,8 +58,8 @@ from winstyle import (
 
 BASE = bridge_dir()                              # voice-bridge 目录
 PROJ = project_root()                            # 项目根（.venv / logs 所在）
-VENV_PY = PROJ / ".venv" / "Scripts" / "python.exe"
-VENV_PYW = PROJ / ".venv" / "Scripts" / "pythonw.exe"
+VENV_PY = venv_python()
+VENV_PYW = venv_python(gui=True)
 LOGS = PROJ / "logs"
 LOGS.mkdir(exist_ok=True)
 DIST = Path(__file__).resolve().parent / "panel-ui" / "dist"
@@ -72,8 +81,8 @@ STAGE_NAMES = [
 
 # ---------- 单实例保护 ----------
 def _already_running(name: str) -> bool:
-    ctypes.windll.kernel32.CreateMutexW(None, False, name)
-    return ctypes.windll.kernel32.GetLastError() == 183  # ERROR_ALREADY_EXISTS
+    created, _ = create_mutex(name)
+    return not created
 
 
 # ---------- 进程与阶段推进（后台线程） ----------
@@ -105,7 +114,7 @@ class Launcher:
         out = open(LOGS / out_name, "w", encoding="utf-8", errors="replace")
         err = open(LOGS / err_name, "w", encoding="utf-8", errors="replace")
         p = subprocess.Popen(cmd, cwd=str(cwd), stdout=out, stderr=err,
-                             env=env, creationflags=subprocess.CREATE_NO_WINDOW)
+                             env=env, **popen_kwargs())
         self.procs.append(p)
         return p
 
@@ -248,7 +257,7 @@ class LauncherWindow:
             y=WIN_Y,
             resizable=False,
             frameless=True,
-            shadow=False,  # CS_DROPSHADOW 在区域裁剪后留矩形残边；投影由 style_window 走 DWM
+            shadow=(sys.platform == "darwin"),
             background_color="#fafbfc",
             easy_drag=False,  # 只允许 .pywebview-drag-region 拖动，控件不误触
             js_api=self.api,
@@ -310,7 +319,10 @@ class LauncherWindow:
             pass
 
     def run(self):
-        webview.start(icon=str(PROJ / "voice-assistant.ico"), private_mode=True)
+        webview.start(
+            icon=str(PROJ / ("icon-src.png" if sys.platform == "darwin" else "voice-assistant.ico")),
+            private_mode=True,
+        )
 
 
 # ---------- 启动/停止入口 ----------
@@ -320,17 +332,8 @@ class LauncherWindow:
 
 def _find_assistant_pids():
     """按命令行特征找运行中的语音助手进程（适配器/语音管线/门控，排除自身）。"""
-    ps = ("$procs = Get-CimInstance Win32_Process -Filter \"Name like 'python%'\" |"
-          " Where-Object { $_.CommandLine -match"
-          " 'voice-core|adapter\\.py|mic-gate|panel\\.pyw' };"
-          "$procs.ProcessId -join ' '")
-    own = {os.getpid(), os.getppid()}
     try:
-        r = subprocess.run(["powershell", "-NoProfile", "-Command", ps],
-                           capture_output=True, text=True, timeout=20,
-                           creationflags=subprocess.CREATE_NO_WINDOW)
-        return [int(x) for x in r.stdout.split()
-                if x.strip().isdigit() and int(x) not in own]
+        return assistant_pids()
     except Exception:
         return []
 
@@ -338,15 +341,15 @@ def _find_assistant_pids():
 def _kill_pids(pids):
     for pid in pids:
         try:
-            subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)],
-                           capture_output=True, timeout=10,
-                           creationflags=subprocess.CREATE_NO_WINDOW)
+            terminate_pid(pid)
         except Exception:
             pass
 
 
 def _flush_stale_tray_icons():
     """Explorer 在进程被强杀后会留下幽灵图标，直到鼠标划过。对通知区发一次空移动。"""
+    if os.name != "nt":
+        return
     user32 = ctypes.windll.user32
     FindWindowEx = user32.FindWindowExW
     FindWindowEx.restype = wintypes.HWND
@@ -389,7 +392,7 @@ def _spawn_resident(script: str, out_name: str, err_name: str, cwd=None):
         stdout=out,
         stderr=err,
         env=env,
-        creationflags=subprocess.CREATE_NO_WINDOW,
+        **popen_kwargs(),
     )
 
 

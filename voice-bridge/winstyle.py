@@ -1,11 +1,16 @@
-"""pywebview 窗口外观辅助（Windows）。
+"""pywebview 窗口外观辅助（Windows / macOS）。
 
 SPDX-License-Identifier: Apache-2.0
 Copyright 2026 MicToAgent contributors
 """
 
-import ctypes
-from ctypes import wintypes
+import os
+import sys
+from pathlib import Path
+
+if os.name == "nt":
+    import ctypes
+    from ctypes import wintypes
 
 _GWL_STYLE = -16
 _GWL_EXSTYLE = -20
@@ -26,21 +31,22 @@ _HTCLIENT = 1
 _SWP_FLAGS = 0x0001 | 0x0002 | 0x0004 | 0x0020
 _SPI_GETWORKAREA = 0x0030
 
-_u32 = ctypes.windll.user32
-# 64 位原型必须显式声明：默认 restype 是 c_int，窗口过程指针会被截断，
-# CallWindowProcW 转到坏地址 = 整个窗口消息处理瘫痪（关窗/隐藏全部失灵）
-_u32.GetWindowLongPtrW.restype = ctypes.c_void_p
-_u32.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
-_u32.SetWindowLongPtrW.restype = ctypes.c_void_p
-_u32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_void_p]
-_u32.CallWindowProcW.restype = ctypes.c_ssize_t
-_u32.CallWindowProcW.argtypes = [
-    ctypes.c_void_p, wintypes.HWND, ctypes.c_uint, wintypes.WPARAM, wintypes.LPARAM,
-]
+if os.name == "nt":
+    _u32 = ctypes.windll.user32
+    # 64 位原型必须显式声明：默认 restype 是 c_int，窗口过程指针会被截断，
+    # CallWindowProcW 转到坏地址 = 整个窗口消息处理瘫痪（关窗/隐藏全部失灵）
+    _u32.GetWindowLongPtrW.restype = ctypes.c_void_p
+    _u32.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
+    _u32.SetWindowLongPtrW.restype = ctypes.c_void_p
+    _u32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_void_p]
+    _u32.CallWindowProcW.restype = ctypes.c_ssize_t
+    _u32.CallWindowProcW.argtypes = [
+        ctypes.c_void_p, wintypes.HWND, ctypes.c_uint, wintypes.WPARAM, wintypes.LPARAM,
+    ]
 
-_WNDPROC = ctypes.WINFUNCTYPE(
-    ctypes.c_ssize_t, wintypes.HWND, ctypes.c_uint, wintypes.WPARAM, wintypes.LPARAM
-)
+    _WNDPROC = ctypes.WINFUNCTYPE(
+        ctypes.c_ssize_t, wintypes.HWND, ctypes.c_uint, wintypes.WPARAM, wintypes.LPARAM
+    )
 _procs = {}  # hwnd -> (callback, old_proc)，持引用防 GC
 
 
@@ -56,6 +62,16 @@ def _find_form(title: str):
 
 def centered_position(width: int, height: int, y_bias: int = -28):
     """主屏工作区内居中（略上偏，视觉重心更自然）。失败返回 (None, None)。"""
+    if sys.platform == "darwin":
+        try:
+            from AppKit import NSScreen
+
+            frame = NSScreen.mainScreen.visibleFrame
+            x = frame.origin.x + max(0, (frame.size.width - width) // 2)
+            y = frame.origin.y + max(0, (frame.size.height - height) // 2 + y_bias)
+            return int(x), int(y)
+        except Exception:
+            return None, None
     try:
         rect = wintypes.RECT()
         if _u32.SystemParametersInfoW(_SPI_GETWORKAREA, 0, ctypes.byref(rect), 0):
@@ -68,7 +84,7 @@ def centered_position(width: int, height: int, y_bias: int = -28):
 
 
 def style_window(title: str) -> None:
-    """把 pywebview 窗口改成无边框直角 + DWM 真投影。
+    """Windows 使用 DWM 无边框样式；macOS 使用 pywebview 原生无边框窗口。
 
     不做圆角：DWM 原生圆角是 Win11 特性；Win10 上唯一的 SetWindowRgn 裁剪
     边缘硬切、没有抗锯齿（坑坑洼洼），故统一保持干净直角。
@@ -78,6 +94,8 @@ def style_window(title: str) -> None:
     WM_NCCALCSIZE 把边框宽度吃成零（不可见、也不可拖拽改尺寸）。
     窗口不可缩放，shown 时做一次即可。
     """
+    if sys.platform == "darwin":
+        return
     try:
         hwnd = _find_form(title)
         if not hwnd:
@@ -125,6 +143,14 @@ def bring_to_front(title: str) -> None:
     先短暂置顶再取消（抬 Z 序、激活窗口），再用 AttachThreadInput 挂上当前
     前台线程的输入队列后抢焦点。
     """
+    if sys.platform == "darwin":
+        try:
+            from AppKit import NSApp
+
+            NSApp.activateIgnoringOtherApps_(True)
+        except Exception:
+            pass
+        return
     try:
         hwnd = _find_form(title)
         if not hwnd:
@@ -163,6 +189,19 @@ def set_window_icon(title: str, ico_path: str) -> None:
     直接对 hwnd 发 WM_SETICON 不受边框样式影响。图标句柄随进程生命周期
     持有，无需 DestroyIcon（进程退出即释放）。
     """
+    if sys.platform == "darwin":
+        try:
+            from AppKit import NSApp, NSImage
+
+            png = Path(ico_path).with_suffix(".png")
+            if not png.is_file():
+                png = Path(ico_path).parent / "icon-src.png"
+            image = NSImage.alloc().initWithContentsOfFile_(str(png))
+            if image is not None:
+                NSApp.setApplicationIconImage_(image)
+        except Exception:
+            pass
+        return
     try:
         hwnd = _find_form(title)
         if not hwnd:
@@ -183,7 +222,9 @@ def set_window_icon(title: str, ico_path: str) -> None:
 
 
 def set_app_user_model_id(appid: str) -> None:
-    """给进程设 AppUserModelID，让任务栏把语音助手各窗口归组为同一应用。"""
+    """Windows 设置 AppUserModelID；macOS 由应用包标识负责归组。"""
+    if sys.platform == "darwin":
+        return
     try:
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(str(appid))
     except Exception:
