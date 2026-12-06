@@ -5,12 +5,19 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 VOICE_BRIDGE = Path(__file__).resolve().parent.parent / "voice-bridge"
 sys.path.insert(0, str(VOICE_BRIDGE))
 
 import draft_input as d  # noqa: E402
 from codex_queue import CodexQueue, bundled_cli_path  # noqa: E402
 from targets import codex  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _use_windows_codex_backend(monkeypatch):
+    monkeypatch.setattr(codex.sys, "platform", "win32")
 
 
 def test_queue_enqueues_text_and_image_and_reads_position():

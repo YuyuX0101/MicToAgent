@@ -13,6 +13,12 @@ import draft_input as d  # noqa: E402
 import clipboard_image as ci  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def _use_windows_draft_backend(monkeypatch):
+    monkeypatch.setattr(d, "_HAS_DARWIN", False)
+    monkeypatch.setattr(ci.sys, "platform", "win32")
+
+
 def test_no_force_foreground():
     assert not hasattr(d, "_force_foreground")
 

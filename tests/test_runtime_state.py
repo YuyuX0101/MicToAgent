@@ -199,6 +199,7 @@ def test_panel_prefs_rejects_unknown(state_dir):
         write_panel_prefs({"close_action": "explode"})
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows 启动快捷方式专用")
 def test_autostart_shortcut_roundtrip(tmp_path, monkeypatch):
     lnk = tmp_path / "MicToAgent.lnk"
     monkeypatch.setattr("runtime_state.startup_shortcut_path", lambda: lnk)
