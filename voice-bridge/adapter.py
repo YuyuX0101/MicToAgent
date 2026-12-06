@@ -7,14 +7,13 @@ Copyright 2026 MicToAgent contributors
 把语音转出的文字转发给 kimi web 里当前选中的会话。提交即返回（不等目标
 会话跑完）。适配器本身不做对话，只做转发、轮询和状态管理。
 
-投递目标抽象在 voice-bridge/targets/（当前固定使用 kimi_web target，
-目标选择 router 后续步骤落地）。目标会话 = 浏览器里当前选中的会话
-（target_resolver 后台轮询地址栏缓存，发送前再同步刷新一次约 25ms，
-刚切换会话就说话也命中正确的目标）。
+投递目标抽象在 voice-bridge/targets/，由 router 按 target.mode 和前台应用选择。
+Kimi Web 目标会话 = 浏览器里当前选中的会话（target_resolver 后台轮询地址栏缓存，
+发送前再同步刷新一次约 25ms，刚切换会话就说话也命中正确的目标）。
 三种发送模式（voice-bridge/send.mode，控制面板可运行时切换）：
-快速发送走 REST 绕过输入框（无法配图）；对话框发送 / 输入对话框走粘贴，
-不抢焦点、不代点输入框，前台不是 Kimi Web 或焦点不在输入框则通知。
-新建会话草稿页没有会话 id，快速发送会降级为对话框发送。
+快速发送走 Kimi REST / DSH RPC / Codex 原生队列，均可按目标能力配图；
+对话框发送 / 输入对话框走粘贴。Codex 忙时调用本次队列项的原生插话，
+不接管桌面 App Server；Kimi 新建草稿页没有会话 id 时降级为对话框发送。
 
 运行（仓库根目录）：.venv\\Scripts\\python.exe voice-bridge\\adapter.py
 本机路径可写在仓库根 .env（见 .env.example），不设则按脚本位置解析。
@@ -36,6 +35,8 @@ import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from clipboard_image import read_clipboard_image
+from codex_queue import CodexQueueError
 from envutil import bridge_dir, load_dotenv
 from runtime_state import (
     SEND_COMPOSE,
@@ -52,6 +53,7 @@ from runtime_state import (
 )
 from targets import TargetRouter
 from targets.base import ResolvedTarget
+from targets.codex import CodexTarget
 from targets.kimi_web import KimiWebTarget
 
 load_dotenv()
@@ -123,9 +125,13 @@ async def _kimi_alive(client: httpx.AsyncClient, base: str) -> bool:
     return await _target.is_alive(client, base)
 
 
-async def _send_prompt(client: httpx.AsyncClient, base: str, sid: str, text: str) -> str:
+async def _send_prompt(
+    client: httpx.AsyncClient, base: str, sid: str, text: str,
+    *, clipboard_image: bytes | None = None,
+) -> str:
     return await _target.submit_fast(
-        client, ResolvedTarget("kimi_web", base, sid), text)
+        client, ResolvedTarget("kimi_web", base, sid), text, clipboard_image=clipboard_image,
+    )
 
 
 # ---------- 核心流程 ----------
@@ -156,8 +162,11 @@ def _extract_last_user_text(messages: list) -> str:
     return ""
 
 
-def _paste(text: str, submit: bool) -> str:
-    return _target.paste(text, submit)
+def _paste(
+    text: str, submit: bool, *, steer_session: str | None = None,
+    image_sequence: int | None = None,
+) -> str:
+    return _target.paste(text, submit, steer_session=steer_session, image_sequence=image_sequence)
 
 
 def _arm_watcher(base: str, sid: str) -> None:
@@ -180,17 +189,18 @@ async def _wait_target(timeout: float = 8) -> tuple[str | None, str | None]:
 
 
 async def handle_user_text(text: str) -> str:
-    """按当前发送模式把用户文字交给 Kimi Web。提交即返回（不等执行完）。"""
+    """按当前投递目标和发送模式交付用户文字。"""
     global _ready
     if _normalize(text) == _normalize(CONFIG["warmup_text"]):
         _ready = True
         return CONFIG["warmup_reply"]
 
     mode = read_send_mode()
-    # router 选定投递目标（dsh target 接入前 choose 恒返回 kimi target）
     target = _router.choose()
     if target is None:
         return "目标没有接入。"
+    if isinstance(target, CodexTarget):
+        return await _handle_codex_text(target, mode, text)
     if target is not _target:
         return await _handle_dsh_text(target, mode, text)
     # 目标会话在收到文字时就锁定：若等耗时处理完再解析，会把话发到
@@ -198,6 +208,7 @@ async def handle_user_text(text: str) -> str:
     base, sid = await asyncio.to_thread(_resolve_target)
     on_web = _resolver.on_kimi_web()
     target_base = base or KIMI
+    image = await asyncio.to_thread(read_clipboard_image)
     logger.info("发送模式=%s 目标=%s 会话=%s 在网页=%s", mode, target_base, sid, on_web)
     # 只打目标 kimi web，忽略系统代理（Clash 等会把 127.0.0.1 拐走）
     async with httpx.AsyncClient(trust_env=False) as client:
@@ -213,18 +224,26 @@ async def handle_user_text(text: str) -> str:
             return "Kimi Web 没有运行。"
 
         if mode == SEND_FAST and sid:
-            status = await _send_prompt(client, target_base, sid, text)
+            status = await _send_prompt(
+                client, target_base, sid, text, clipboard_image=image.png if image else None,
+            )
+            if status == "failed":
+                return "没有发出去。"
             if status == "queued":
                 logger.info("指令已在 kimi web 排队（目标会话正忙）")
             _arm_watcher(target_base, sid)
-            return "已发送。"
+            return "已插话。" if status == "steered" else "已发送。"
 
         if mode == SEND_FAST and not on_web:
             _notify("没看到你在网页里选中会话，请先点一下想说话的会话")
             return "没有选中会话。"
 
         submit = mode != SEND_COMPOSE
-        result = await asyncio.to_thread(_paste, text, submit)
+        steer = bool(submit and sid and await _target.turn_active(client, target_base, sid))
+        result = await asyncio.to_thread(
+            _paste, text, submit, steer_session=sid if steer else None,
+            image_sequence=image.sequence if image else None,
+        )
         if result != "ok":
             from draft_input import PASTE_NOTICES
 
@@ -240,11 +259,42 @@ async def handle_user_text(text: str) -> str:
             target_base = base or KIMI
         logger.info("目标会话: %s @ %s", sid, target_base)
         _arm_watcher(target_base, sid)
-        return "已发送。"
+        return "已插话。" if steer else "已发送。"
 
 
 async def _watch_turn(base: str, sid: str) -> None:
     await _target.watch_turn(base, sid)
+
+
+async def _handle_codex_text(target: CodexTarget, mode: str, text: str) -> str:
+    from draft_input import PASTE_NOTICES
+    from targets.codex import PASTE_NOTICES as CODEX_NOTICES
+
+    submit = mode != SEND_COMPOSE
+    image = await asyncio.to_thread(read_clipboard_image)
+    if mode == SEND_FAST:
+        try:
+            result = await asyncio.to_thread(
+                target.submit_fast, text, clipboard_png=image.png if image else None,
+            )
+        except CodexQueueError as exc:
+            logger.warning(
+                "Codex 直发失败：已入队=%s，结果不明=%s", exc.accepted, exc.indeterminate,
+            )
+            _notify(str(exc))
+            return str(exc)
+        if result == "ok":
+            return "已发送。"
+    else:
+        result = await asyncio.to_thread(
+            target.paste, text, submit, fast=False,
+            image_sequence=image.sequence if image else None,
+        )
+    if result == "ok":
+        return "已发送。" if submit else "已放入输入框。"
+    notice = CODEX_NOTICES.get(result) or PASTE_NOTICES.get(result, PASTE_NOTICES["unavailable"])
+    _notify(notice)
+    return notice
 
 
 async def _handle_dsh_text(target, mode: str, text: str, client=None) -> str:
@@ -350,14 +400,15 @@ def _panel_payload() -> dict:
             gate = raw
     except OSError:
         pass
+    target_name = _router.current_name()
     return {
         "send_mode": read_send_mode(),
         "ready": _ready,
         "gate": gate,
-        **_target.panel_state(),
+        **(_router.codex.panel_state() if target_name == "codex" else _target.panel_state()),
         # 投递目标路由（target 键已被「session/draft/away」占用，路由状态用新键）
         "target_mode": _router.effective_mode(),
-        "target_name": _router.current_name(),
+        "target_name": target_name,
         "target_options": list(TARGET_MODES),
         "hotword_count": count_hotwords(),
         "last_notice": _last_notice,
@@ -366,7 +417,7 @@ def _panel_payload() -> dict:
                 "id": m,
                 "label": SEND_LABELS[m],
                 "note": SEND_NOTES[m],
-                "badge": "无法配图" if m == SEND_FAST else "",
+                "badge": "无法配图" if m == SEND_FAST and target_name == "dsh" else "",
             }
             for m in SEND_MODES
         ],

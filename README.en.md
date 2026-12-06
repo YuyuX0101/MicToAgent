@@ -4,7 +4,7 @@
 
 Turn microphone speech into text and type it into the current agent session. Voice in only — read the reply in the target UI. Recognition runs entirely on your machine; audio is never sent to a third-party cloud.
 
-Currently wired to **local Kimi Code Web**: **tap Right Ctrl** to toggle always-listening, **hold Right Ctrl** to push-to-talk.
+Supports **Kimi Code Web, Codex for Windows, and DeepSeek Harness**. Tap **Right Ctrl** to toggle always-listening or hold it to speak and release it to deliver.
 
 > Unofficial. Not affiliated with Moonshot AI. "Kimi" is a trademark of Moonshot AI. This tool does not collect accounts or forward audio.
 
@@ -20,7 +20,7 @@ Currently wired to **local Kimi Code Web**: **tap Right Ctrl** to toggle always-
 ## Highlights
 
 - **Text the moment you stop talking**: dual-engine relay — each speech segment gets an instant draft from SenseVoice while qwen3-asr refines it in the background; submission only waits for the draft, so there's zero lag. Pause mid-sentence to think and your words are stitched into one message, not split into two.
-- **Three send modes, one click in the panel**: **Fast send** = straight into the current session, zero interruption (no images); **Dialog send** = paste and Enter, images allowed; **Compose box** = paste only, edit freely before sending. Hover any button for its description.
+- **Three send modes**: **Fast send** delivers automatically, **Dialog send** pastes and submits, and **Compose box** leaves a draft. Hover any button for its description.
 - **Follows your session seamlessly**: whichever session you select in Kimi Web is where your voice goes — switch sessions on the page and just keep talking, nothing to reconfigure. The panel shows the live workspace and session name, synced within a second when you rename a session.
 - **One key, two styles**: **tap Right Ctrl** to toggle always-listening for hands-free multi-turn talk; **hold Right Ctrl** for push-to-talk, sent on release.
 - **Hotwords that learn**: put misheard words in `voice-bridge/hotwords.txt` (one per line) and the very next sentence is corrected — no restart. Teach it your jargon and project terms.
@@ -71,7 +71,11 @@ Models can also be downloaded manually via [`models/README.en.md`](models/README
 
 ## Daily use
 
-- **Send modes** (switch anytime in the panel): **Fast send** = straight into the session, no images; **Dialog send** = paste and Enter, images allowed; **Compose box** = paste only, you review before sending. The latter two need Kimi Web in the foreground with the cursor in the input box — the app never switches windows for you and shows a notification instead.
+- **Send modes**: **Fast send** delivers automatically, **Dialog send** pastes and submits, and **Compose box** leaves a draft. The last two modes require the target app in the foreground with its conversation input focused.
+- **Codex**: Select Codex or Auto in the panel, open an existing Codex desktop conversation, and hold Right Ctrl to speak. Fast send submits text and images through the native queue without using the editor; during an active turn, it invokes that queue item's Steer action. Only Dialog send and Compose box require focusing the editor.
+- **Codex native launch**: Use the normal Codex desktop or Start menu entry. No special launcher is needed, and either Codex or MicToAgent can start first. MicToAgent neither takes over the App Server nor changes Codex permission settings.
+- **Images**: In Kimi Web or Codex, copy a single image and speak as usual. MicToAgent attaches the image to your spoken message. Clipboard text and file lists are ignored.
+- **Steering**: Kimi Web supports steering an active turn in both sending modes. Codex uses the current conversation's steering action when available. DSH uses its native steering mode for Fast send.
 - **Hotwords**: words the recognizer keeps getting wrong go into `voice-bridge/hotwords.txt` (one per line, or `wrong=>right`). Hot-reloaded, effective from the next sentence.
 - **Stop**: tray right-click "Quit", or set "Close window" to quit in Settings. Closing the panel only returns it to the tray by default.
 - Prefer no windows at startup: enable "Silent start" (no panel) and disable "Launch card" (fully silent) in Settings.
@@ -85,7 +89,7 @@ Models can also be downloaded manually via [`models/README.en.md`](models/README
 | Tray icon never appears | Same as above; also whether `.venv` was installed from `requirements.txt` |
 | Speech never reaches the page | Browser port matches `kimi_web_base` (below); a session is selected; Kimi Web is running |
 | "Switch to Kimi Web" / "Click the input box" notifications | You are on Dialog send / Compose box: switch and click the box yourself — the app will not do it for you |
-| Fast send can't attach images | A limitation of that mode; use Dialog send or Compose box |
+| Kimi Web or Codex did not receive the image | Make sure the screenshot was copied as an image rather than a file list |
 | "Not running" / 401 | Did you forget `--dangerous-bypass-auth`? Is the port aligned? |
 | Local calls fail with Clash / system proxy on | The adapter only talks to `127.0.0.1` and bypasses the proxy; if it still fails, check the port |
 

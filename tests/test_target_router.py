@@ -24,10 +24,28 @@ def state_dir(tmp_path, monkeypatch):
 
 
 @pytest.fixture()
-def router(state_dir):
+def router(state_dir, monkeypatch):
     notes = []
     r = TargetRouter({}, notes.append, kimi=FakeTarget("kimi_web"))
+    monkeypatch.setattr(r.codex, "is_foreground", lambda: False)
     return r, notes
+
+
+def test_auto_prefers_foreground_codex(router, monkeypatch):
+    r, _ = router
+    monkeypatch.setattr(r.codex, "is_foreground", lambda: True)
+    write_target_mode("auto")
+    assert r.choose() is r.codex
+    assert r.current_name() == "codex"
+    write_target_mode("kimi_web")
+    assert r.choose().name == "kimi_web"
+
+
+def test_manual_codex_never_falls_back_to_kimi(router, monkeypatch):
+    r, _ = router
+    monkeypatch.setattr(r.codex, "is_foreground", lambda: False)
+    write_target_mode("codex")
+    assert r.choose() is r.codex
 
 
 def test_default_is_kimi_web(router):
@@ -148,4 +166,4 @@ def test_panel_payload_has_target_route_fields(state_dir, monkeypatch):
     # 新增路由字段
     assert payload["target_mode"] == "kimi_web"
     assert payload["target_name"] == "kimi_web"
-    assert payload["target_options"] == ["auto", "kimi_web", "dsh"]
+    assert payload["target_options"] == ["auto", "kimi_web", "dsh", "codex"]

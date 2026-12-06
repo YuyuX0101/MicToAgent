@@ -104,13 +104,39 @@ def classify_omnibox(omnibox_value: str, port: int) -> tuple[str, str | None]:
     return "away", None
 
 
+def window_process_path(hwnd: int) -> str:
+    """返回窗口所属进程的镜像路径。"""
+    if not hwnd or not hasattr(ctypes, "windll"):
+        return ""
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.QueryFullProcessImageNameW.argtypes = (
+        wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)
+    )
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    pid = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    handle = kernel32.OpenProcess(0x1000, False, pid.value)  # LIMITED_INFORMATION
+    if not handle:
+        return ""
+    try:
+        buf = ctypes.create_unicode_buffer(1024)
+        size = wintypes.DWORD(len(buf))
+        if kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+            return buf.value
+        return ""
+    finally:
+        kernel32.CloseHandle(handle)
+
+
 def _enum_browser_hwnds() -> list[int]:
     """用 Win32 EnumWindows 找浏览器顶层窗口（纯 C 调用，毫秒级）。
     按 z-order 返回（最前台的在前），只保留 Edge/Chrome 进程。"""
     if not hasattr(ctypes, "windll"):
         return []
     user32 = ctypes.windll.user32
-    kernel32 = ctypes.windll.kernel32
     hwnds: list[int] = []
     buf = ctypes.create_unicode_buffer(64)
 
@@ -121,20 +147,10 @@ def _enum_browser_hwnds() -> list[int]:
         user32.GetClassNameW(hwnd, buf, 64)
         if buf.value != _BROWSER_WNDCLASS:
             return True
-        pid = wintypes.DWORD()
-        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
         # 只留真正的浏览器进程（排除 QQ、Docker 这类内嵌 Chromium 的窗口）
-        hproc = kernel32.OpenProcess(0x1000, False, pid.value)  # LIMITED_INFORMATION
-        if hproc:
-            try:
-                name_buf = ctypes.create_unicode_buffer(260)
-                size = wintypes.DWORD(260)
-                if kernel32.QueryFullProcessImageNameW(hproc, 0, name_buf, ctypes.byref(size)):
-                    exe = name_buf.value.rsplit("\\", 1)[-1].lower()
-                    if exe in _BROWSER_PROCESSES:
-                        hwnds.append(hwnd)
-            finally:
-                kernel32.CloseHandle(hproc)
+        exe = window_process_path(hwnd).rsplit("\\", 1)[-1].lower()
+        if exe in _BROWSER_PROCESSES:
+            hwnds.append(hwnd)
         return True
 
     user32.EnumWindows(_cb, 0)

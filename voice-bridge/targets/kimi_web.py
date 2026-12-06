@@ -12,6 +12,7 @@ fast 模式 REST 直投（按地址栏 authority 动态路由本机/远端，Tai
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
 import time
 
@@ -27,6 +28,12 @@ from target_resolver import (
 from targets.base import ResolvedTarget
 
 logger = logging.getLogger("voice-bridge.kimi_web")
+
+
+def _turn_active(session: dict) -> bool:
+    if "activity" in session:
+        return session["activity"] == "turn"
+    return bool(session.get("main_turn_active") or session.get("busy"))
 
 
 class KimiWebTarget:
@@ -78,20 +85,56 @@ class KimiWebTarget:
         return ResolvedTarget(target_name=self.name, address=base, session_id=sid)
 
     async def submit_fast(
-        self, client: httpx.AsyncClient, target: ResolvedTarget, text: str
+        self, client: httpx.AsyncClient, target: ResolvedTarget, text: str,
+        *, clipboard_image: bytes | None = None,
     ) -> str:
+        content = [{"type": "text", "text": text}]
+        if clipboard_image:
+            content.append({
+                "type": "image",
+                "name": "clipboard.png",
+                "source": {
+                    "kind": "base64",
+                    "media_type": "image/png",
+                    "data": base64.b64encode(clipboard_image).decode("ascii"),
+                },
+            })
+        steer = await self.turn_active(client, target.address, target.session_id)
+        endpoint = "steer" if steer else "prompts"
         r = await client.post(
-            f"{target.address}/api/v1/sessions/{target.session_id}/prompts",
-            json={"content": [{"type": "text", "text": text}]},
+            f"{target.address}/api/v1/sessions/{target.session_id}/{endpoint}",
+            json={"content": content},
             timeout=30,
         )
         r.raise_for_status()
         body = r.json()
+        if body.get("code", 0) != 0 or body.get("data", body) is None:
+            action = "插话" if steer else "提交"
+            self._notify(f"Kimi Web 没有接受这次{action}：{body.get('msg') or '请求被拒绝'}")
+            return "failed"
         data = body.get("data", body)
-        return data.get("status", "running")
+        status = data.get("status", "running")
+        if status in {"failed", "rejected"}:
+            self._notify("Kimi Web 没有收下这句话")
+            return "failed"
+        return "steered" if steer else status
 
-    def paste(self, text: str, submit: bool) -> str:
-        return paste_into_composer(text, self.resolver.port, submit=submit)
+    async def turn_active(self, client: httpx.AsyncClient, base: str, sid: str) -> bool:
+        r = await client.get(f"{base}/api/v1/sessions/{sid}", timeout=3)
+        r.raise_for_status()
+        body = r.json()
+        if body.get("code", 0) != 0 or not isinstance(body.get("data"), dict):
+            raise RuntimeError("Kimi Web 无法读取会话状态")
+        return _turn_active(body["data"])
+
+    def paste(
+        self, text: str, submit: bool, *, steer_session: str | None = None,
+        image_sequence: int | None = None,
+    ) -> str:
+        return paste_into_composer(
+            text, self.resolver.port, submit=submit, steer_session=steer_session,
+            include_image=image_sequence is not None, image_sequence=image_sequence,
+        )
 
     def panel_state(self) -> dict:
         base, sid = self.resolver.current_target()
@@ -143,7 +186,7 @@ class KimiWebTarget:
                     else:
                         notified = False
 
-                    if data.get("busy") or data.get("main_turn_active"):
+                    if _turn_active(data):
                         seen_busy = True
                     else:
                         if self._submit_seq.get(key, 0) > seen_seq:

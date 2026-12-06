@@ -12,7 +12,7 @@ Copyright 2026 MicToAgent contributors
 - 当前会话：前台窗口标题剥掉 `dsh.window_title_suffix` 后在 session/list
   缓存（后台低频轮询刷新）里精确匹配；重名/零命中回退
   `dsh.pinned_session_id` 或弹通知，不猜。
-- 投递：POST /api/session/prompt（mode=queue），一次请求一次发送，绝不重发；
+- 投递：POST /api/session/prompt（mode=steer），一次请求一次发送，绝不重发；
   requestId 每次新生成（服务端去重只是保险）；401 作废端口缓存后放弃并通知；
   result.ok=false 读出业务错误弹通知。
 
@@ -509,7 +509,7 @@ class DshTarget:
                 "request": {
                     "requestId": uuid.uuid4().hex,
                     "sessionId": target.session_id,
-                    "mode": "queue",
+                    "mode": "steer",
                     "content": [{"type": "text", "text": text}],
                 },
             })

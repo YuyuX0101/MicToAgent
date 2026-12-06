@@ -67,7 +67,7 @@ def test_submit_fast_envelope_and_args(target):
     assert set(args) == {"request"}
     inner = args["request"]
     assert inner["sessionId"] == "sess_1"
-    assert inner["mode"] == "queue"
+    assert inner["mode"] == "steer"
     assert inner["content"] == [{"type": "text", "text": "你好"}]
     assert inner["requestId"]
 

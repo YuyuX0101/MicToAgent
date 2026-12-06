@@ -35,6 +35,7 @@ from winstyle import (
 from runtime_state import (
     CLOSE_QUIT,
     PANEL_MUTEX,
+    TARGET_MODES,
     autostart_enabled,
     consume_panel_show,
     read_panel_prefs,
@@ -87,7 +88,7 @@ def gather_state() -> dict:
         "target": "away",
         "target_mode": read_target_mode() or "kimi_web",
         "target_name": "kimi_web",
-        "target_options": ["auto", "kimi_web", "dsh"],
+        "target_options": list(TARGET_MODES),
         "last_notice": "",
     }
     try:

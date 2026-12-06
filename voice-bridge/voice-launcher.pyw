@@ -79,10 +79,11 @@ def _already_running(name: str) -> bool:
 # ---------- 进程与阶段推进（后台线程） ----------
 
 class Launcher:
-    def __init__(self, on_stage, on_done, on_error):
+    def __init__(self, on_stage, on_done, on_error, *, show_panel=True):
         self.on_stage = on_stage
         self.on_done = on_done
         self.on_error = on_error
+        self.show_panel = show_panel
         self.procs = []
         self.aborted = False
 
@@ -197,7 +198,7 @@ class Launcher:
         self._spawn([str(VENV_PYW), str(BASE / "mic-gate.pyw")], BASE,
                     "mic-gate.out.log", "mic-gate.err.log")
         from runtime_state import read_panel_prefs
-        if not read_panel_prefs().get("silent_start"):
+        if self.show_panel and not read_panel_prefs().get("silent_start"):
             self._spawn([str(VENV_PYW), str(BASE / "panel.pyw")], BASE,
                         "panel.out.log", "panel.err.log")
         self.on_done()
@@ -394,6 +395,7 @@ def _spawn_resident(script: str, out_name: str, err_name: str, cwd=None):
 
 def main():
     set_app_user_model_id("MicToAgent.VoiceAssistant")
+    quiet = "--quiet" in sys.argv
     if "--stop" in sys.argv:
         from runtime_state import clear_stop_cmd, request_full_stop
         request_full_stop()
@@ -411,11 +413,15 @@ def main():
         clear_stop_cmd()
         return
 
+    if _already_running("MicToAgent-voice-launcher"):
+        return  # 已有向导或入口在工作，避免把它刚拉起的进程当成残留。
+
     # 只有适配器真的在服务，才视为已在运行。残留的 panel.pyw 不算，
     # 否则快捷方式会跳过启动器、也起不来托盘。
     if _adapter_alive():
         from runtime_state import mutex_exists, open_or_show_panel
-        open_or_show_panel()
+        if not quiet:
+            open_or_show_panel()
         if not mutex_exists("MicToAgent-mic-gate"):
             LOGS.mkdir(exist_ok=True)
             _spawn_resident("mic-gate.pyw", "mic-gate.out.log", "mic-gate.err.log")
@@ -427,11 +433,8 @@ def main():
         time.sleep(0.3)
         _flush_stale_tray_icons()
 
-    if _already_running("MicToAgent-voice-launcher"):
-        return  # 已有一个向导在跑，避免双实例互踩（端口/日志冲突）
-
     from runtime_state import read_panel_prefs
-    if not read_panel_prefs().get("show_launcher", True):
+    if quiet or not read_panel_prefs().get("show_launcher", True):
         # 完全静默启动：不弹进度卡，前台干等到就绪；启动失败才弹卡展示
         # 错误，否则进程悄悄没了用户无从知晓
         states = ["pending"] * len(STAGE_NAMES)
@@ -440,6 +443,7 @@ def main():
             on_stage=lambda i, s: states.__setitem__(i, s),
             on_done=lambda: outcome.setdefault("ok", True),
             on_error=lambda m: outcome.setdefault("err", m),
+            show_panel=not quiet,
         )
         headless.run()
         if "err" not in outcome:

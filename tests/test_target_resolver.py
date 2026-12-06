@@ -149,9 +149,10 @@ class TestAdapterResolveTarget:
     """adapter._resolve_target：发送前同步刷新，原文转发不加修饰。"""
 
     @pytest.fixture()
-    def adapter(self):
+    def adapter(self, monkeypatch):
         import adapter as ad
 
+        monkeypatch.setattr(ad._router, "choose", lambda: ad._target)
         return ad
 
     def test_followed_session_returned_after_refresh(self, adapter, monkeypatch):
@@ -221,9 +222,11 @@ class TestAdapterDraftTyping:
     """快速发送遇到草稿页时降级为粘贴，不再 POST /prompts。"""
 
     @pytest.fixture()
-    def adapter(self):
+    def adapter(self, monkeypatch):
         import adapter as ad
 
+        monkeypatch.setattr(ad._router, "choose", lambda: ad._target)
+        monkeypatch.setattr(ad, "read_clipboard_image", lambda: None)
         return ad
 
     @staticmethod
@@ -256,11 +259,11 @@ class TestAdapterDraftTyping:
         async def fake_alive(client, base):
             return True
 
-        async def fake_send(client, base, sid, text):
+        async def fake_send(client, base, sid, text, *, clipboard_image):
             sent.append((base, sid, text))
             return "running"
 
-        def fake_paste(text, submit):
+        def fake_paste(text, submit, *, steer_session, image_sequence):
             pasted.append((text, submit))
             return "ok"
 
@@ -296,7 +299,7 @@ class TestAdapterDraftTyping:
         async def fake_alive(client, base):
             return True
 
-        def fake_paste(text, submit):
+        def fake_paste(text, submit, *, steer_session, image_sequence):
             return "not_composer"
 
         monkeypatch.setattr(adapter, "read_send_mode", lambda: "fast")
@@ -321,7 +324,7 @@ class TestAdapterDraftTyping:
         async def fake_alive(client, base):
             return True
 
-        def fake_paste(text, submit):
+        def fake_paste(text, submit, *, steer_session, image_sequence):
             pasted.append(text)
             return "ok"
 

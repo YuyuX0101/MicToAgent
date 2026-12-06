@@ -11,7 +11,7 @@
        → router 选定投递目标（targets/ 适配层，见下）
        → 按发送模式转发给目标（Kimi Web 地址见 config.json 的 kimi_web_base；
          DSH 桌面版自动端口发现）
-         · 快速发送：REST 进当前选中会话（无法配图；不抢焦点）
+         · Kimi Web 快速发送：REST 进当前选中会话（自动附带剪贴板里的单张图片）
          · 对话框发送 / 输入对话框：粘贴进输入框（可带剪贴板里的图；
            不切窗口、不代点输入框；前台不是目标应用或焦点不在输入框
            则弹 Windows 通知）
@@ -36,7 +36,8 @@
 
 - `adapter.py` — FastAPI 服务，监听 `127.0.0.1:9100`，暴露 OpenAI 兼容接口和 `/v1/panel`
 - `targets/` — 投递目标适配层（详见下文「投递目标」一节）：`base.py` 协议、
-  `kimi_web.py` 现有 Kimi Web 逻辑、`dsh.py` DSH 桌面版、`__init__.py` 注册表 + router
+  `kimi_web.py` Kimi Web、`dsh.py` DSH、`codex.py` Codex 桌面端、`__init__.py` 注册表 + router
+- `codex_queue.py` — Codex 自带 `app-server --stdio` 的单次队列提交、配图和回执读取
 - `panel.pyw` — 控制面板：pywebview 壳（无边框直角窗 + DWM 投影，WebView2 渲染），
   UI 是 `panel-ui/`（React + Tailwind，cir-tabs 风格），构建产物
   `panel-ui/dist` 入库、运行时 file:// 直载；改 UI 后在 `panel-ui` 里
@@ -70,7 +71,7 @@
 - `gate.state` — 录音门控状态文件（mic-gate 原子写入，voice-core 音频回调读取；
   自动生成，勿手改）
 - `send.mode` — 发送模式：`fast` / `dialog` / `compose`（本机运行产物，gitignore）
-- `target.mode` — 投递目标：`auto` / `kimi_web` / `dsh`（面板切换即时生效，
+- `target.mode` — 投递目标：`auto` / `kimi_web` / `dsh` / `codex`（面板切换即时生效，
   覆盖 config.json 的 `target`；本机运行产物，gitignore）
 - `hotwords.txt` — 语音识别热词表，本机私有（已 gitignore），
   不存在就直接新建，一行一词。解决同音误听（「会话」被听成「绘画」）
@@ -106,13 +107,26 @@ adapter.py 不直接认识具体目标应用：投递目标抽象成 `targets/ba
 
 - `target.mode` 运行时文件（面板切换，即时生效）覆盖 config.json 的
   `target`；都未设置时默认 `kimi_web`（行为与接入 DSH 前一致）
-- 手动模式（`kimi_web` / `dsh`）：不看前台，直接用指定目标，离线弹通知
-- `auto`：前台窗口是 DSH → 投 DSH；否则走 Kimi 现有逻辑（含 Tailscale
+- 手动模式（`kimi_web` / `dsh` / `codex`）：选定目标后按其投递条件发送
+- `auto`：前台窗口是 Codex 或 DSH 时投对应桌面端；否则走 Kimi 现有逻辑（含 Tailscale
   远端标签页动态路由，不碰）；kimi 离线而 DSH 在线时改投 DSH
 
 「收到文字时立即 resolve() 锁定目标」的铁律对所有目标生效；盯梢
 （watcher）只挂 kimi——DSH 提交后不盯梢（v1 决策；SessionSummary 有
 `running` 布尔字段，v2 可用轮询 session/list 实现盯梢）。
+
+### Codex Windows 桌面版（targets/codex.py + codex_queue.py）
+
+- 支持 Microsoft Store 安装的桌面客户端（窗口可显示为 ChatGPT）。快速发送打开前台已有本地会话即可，不需要点输入框。`Ctrl+Alt+L` 调用 Codex 自带的复制深层链接功能，从 `codex://threads/<uuid>` 取得当前会话 ID，随后按剪贴板序号恢复原内容。
+- 从正在运行的桌面程序目录找到同版本 `resources/codex.exe`，用一次性 `app-server --stdio` 连接调用实验性 `thread/queue/add` / `thread/queue/list`。这条连接只写原生队列，不恢复会话、不启动回合、不接管桌面核心的写入权，也不修改 Codex 配置或快捷方式。剪贴板单张图片直接编码为 PNG data URL，与文字放入同一个队列项。
+- 入队后按「队列位置 + 规范化文本预览」定位本次消息，再确认前台窗口和会话 ID，调用这条消息的原生「插话 / Steer」。桌面前端的 `sendNow` 在忙时插入当前回合，空闲时启动新回合。队列项已被消费时直接算成功。无法唯一匹配、界面超时或回执不明时保留现状并通知，绝不重发，也不再粘贴到输入框补发。
+- 对话框发送和输入对话框仍走原生输入框，需要先点底部输入框。三种模式都自动带上剪贴板里的单张图片。输入对话框只填草稿；有发送或插话按钮时调用会话自身的操作，按钮显示排队时使用单次插话快捷键。
+
+Codex 始终使用原生启动入口，两个进程没有启动顺序要求。队列 RPC 属于 Codex 实验性接口，升级若改变协议或无障碍树，快速发送会明确报错；对话框发送和输入对话框不受这条 RPC 影响。
+
+### Kimi Web 插话
+
+快速发送读取当前会话的活动状态，运行中使用 `/sessions/{id}/steer`，空闲时使用 `/prompts`。当剪贴板里只有一张图片时，语音原文和图片走同一个 REST 请求。对话框发送在运行中使用 `Ctrl+S`。语音提交失败会通知，当次提交只尝试一次。
 
 ### DSH 桌面版（targets/dsh.py）
 
@@ -140,7 +154,7 @@ DSH 桌面版是 Electron 壳，本机认证 Host 端口 OS 随机分配、没�
   在 session/list 缓存（≤5s，后台低频轮询刷新）里精确匹配：唯一命中用之；
   多个同名不猜，弹通知提示固定 `dsh.pinned_session_id`；零命中回退
   pinned，也没有则弹通知「先在 DSH 里点一下会话，或在面板固定目标」
-- **投递**：`POST /api/session/prompt`（`mode: "queue"`，服务端排队），
+- **投递**：`POST /api/session/prompt`（`mode: "steer"`，运行中插话），
   一次请求一次发送、绝不重发（`requestId` 每次新生成，服务端去重只是
   保险）；HTTP 200 + `result.ok=true` 才算成功，`ok=false` 读出业务错误
   弹通知；401 作废端口缓存后放弃并通知（不是重发）
@@ -152,7 +166,7 @@ DSH 桌面版是 Electron 壳，本机认证 Host 端口 OS 随机分配、没�
 
 新增配置键（`config.json`；`config.example.json` 是无注释模板，说明以本节为准）：
 
-- `target`：`auto` / `kimi_web` / `dsh`，默认未设置时按 `kimi_web`
+- `target`：`auto` / `kimi_web` / `dsh` / `codex`，默认未设置时按 `kimi_web`
 - `dsh.home`：DSH 数据目录（默认 `~/.dsh`，尊重 `DSH_HOME` 环境变量）
 - `dsh.port`：手动钉死 Host 端口（默认 null = 自动发现）
 - `dsh.pinned_session_id`：固定目标会话 id（标题反查失败的兜底）
@@ -260,10 +274,11 @@ X 默认隐藏到托盘；托盘左键会把已打开的面板提到最前。真
 状态文件。改 UI：`cd panel-ui && npm install && npm run build`，`dist/`
 直接入库，运行面板的机器不需要 Node。
 
-三种发送方式：**快速发送**（REST，无法配图）、**对话框发送**（粘贴+回车，
-可配图）、**输入对话框**（只粘贴不回车）。写 `send.mode`，下一句生效。
+三种发送方式为**快速发送**、**对话框发送**（粘贴并发送）和**输入对话框**（只填草稿）。
+在 Kimi Web 和 Codex 中，剪贴板有单张图片时会自动附带。剪贴板文字和文件列表会忽略。
+写 `send.mode`，下一句生效。
 粘贴两种都要求你自己把目标应用放在前台并点好输入框。
-主页另有「投递目标」选择器（自动 / Kimi Web / DSH，写 `target.mode`），
+主页另有「投递目标」选择器（自动 / Kimi Web / DSH / Codex，写 `target.mode`），
 自动模式下选择器下方实时显示「现在投给谁」。
 
 ## 启动向导（voice-launcher.pyw）

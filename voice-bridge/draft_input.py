@@ -16,8 +16,10 @@ from __future__ import annotations
 import ctypes
 import logging
 import time
+from collections.abc import Callable
 from ctypes import wintypes
 
+from clipboard_image import clipboard_sequence
 from target_resolver import auto, foreground_kimi_state
 
 logger = logging.getLogger("voice-bridge.draft")
@@ -31,7 +33,10 @@ _CF_UNICODETEXT = 13
 _GMEM_MOVEABLE = 0x0002
 _VK_CONTROL = 0x11
 _VK_SHIFT = 0x10
+_VK_ALT = 0x12
 _VK_V = 0x56
+_VK_S = 0x53
+_VK_L = 0x4C
 _VK_RETURN = 0x0D
 _KEYEVENTF_KEYUP = 0x0002
 _GA_ROOT = 2
@@ -58,6 +63,7 @@ _SUBMIT_KEYS = {
     "enter": (_VK_RETURN,),
     "ctrl+enter": (_VK_CONTROL, _VK_RETURN),
     "shift+enter": (_VK_SHIFT, _VK_RETURN),
+    "ctrl+shift+enter": (_VK_CONTROL, _VK_SHIFT, _VK_RETURN),
 }
 
 
@@ -139,6 +145,7 @@ def _dup_hglobal(handle: int) -> int | None:
     kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
     kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
     kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
+    kernel32.GlobalFree.argtypes = [wintypes.HGLOBAL]
     size = kernel32.GlobalSize(handle)
     if not size:
         return None
@@ -148,6 +155,8 @@ def _dup_hglobal(handle: int) -> int | None:
     src = kernel32.GlobalLock(handle)
     dst = kernel32.GlobalLock(newh)
     if not src or not dst:
+        if src:
+            kernel32.GlobalUnlock(handle)
         if dst:
             kernel32.GlobalUnlock(newh)
         kernel32.GlobalFree(newh)
@@ -163,7 +172,11 @@ def _snapshot_clipboard() -> list[tuple[int, int]]:
     if not _HAS_WIN:
         return []
     user32 = ctypes.windll.user32
-    kernel32 = ctypes.windll.kernel32
+    user32.GetClipboardData.restype = wintypes.HANDLE
+    user32.CopyImage.argtypes = (
+        wintypes.HANDLE, wintypes.UINT, ctypes.c_int, ctypes.c_int, wintypes.UINT,
+    )
+    user32.CopyImage.restype = wintypes.HANDLE
     if not _open_clipboard():
         return []
     snap: list[tuple[int, int]] = []
@@ -193,11 +206,7 @@ def _snapshot_clipboard() -> list[tuple[int, int]]:
         return snap
     except Exception:
         logger.debug("剪贴板快照失败", exc_info=True)
-        for _, h in snap:
-            try:
-                kernel32.GlobalFree(h)
-            except Exception:
-                pass
+        _free_clipboard_snapshot(snap)
         return []
     finally:
         user32.CloseClipboard()
@@ -208,28 +217,39 @@ def _snapshot_has_image(snap: list[tuple[int, int]]) -> bool:
     return any(fmt in (_CF_BITMAP, _CF_DIB, _CF_DIBV5, png) for fmt, _ in snap)
 
 
-def _restore_clipboard(snap: list[tuple[int, int]]) -> None:
+def _free_clipboard_snapshot(snap: list[tuple[int, int]]) -> None:
+    kernel32 = ctypes.windll.kernel32
+    kernel32.GlobalFree.argtypes = [wintypes.HGLOBAL]
+    gdi32 = ctypes.windll.gdi32
+    gdi32.DeleteObject.argtypes = [wintypes.HANDLE]
+    for fmt, handle in snap:
+        if fmt == _CF_BITMAP:
+            gdi32.DeleteObject(handle)
+        else:
+            kernel32.GlobalFree(handle)
+
+
+def _restore_clipboard(
+    snap: list[tuple[int, int]], *, expected_sequence: int | None = None,
+) -> None:
     if not _HAS_WIN:
         return
     user32 = ctypes.windll.user32
-    kernel32 = ctypes.windll.kernel32
     if not _open_clipboard():
-        for _, h in snap:
-            try:
-                kernel32.GlobalFree(h)
-            except Exception:
-                pass
+        _free_clipboard_snapshot(snap)
         return
     try:
-        user32.EmptyClipboard()
+        if expected_sequence is not None and clipboard_sequence() != expected_sequence:
+            _free_clipboard_snapshot(snap)
+            return
+        if not user32.EmptyClipboard():
+            _free_clipboard_snapshot(snap)
+            return
         user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+        user32.SetClipboardData.restype = wintypes.HANDLE
         for fmt, handle in snap:
-            if user32.SetClipboardData(fmt, handle):
-                continue
-            try:
-                kernel32.GlobalFree(handle)
-            except Exception:
-                pass
+            if not user32.SetClipboardData(fmt, handle):
+                _free_clipboard_snapshot([(fmt, handle)])
     finally:
         user32.CloseClipboard()
 
@@ -238,25 +258,92 @@ def _set_clipboard_text(text: str) -> bool:
     user32 = ctypes.windll.user32
     kernel32 = ctypes.windll.kernel32
     kernel32.GlobalAlloc.restype = wintypes.HANDLE
+    kernel32.GlobalFree.argtypes = [wintypes.HANDLE]
     kernel32.GlobalLock.restype = ctypes.c_void_p
     kernel32.GlobalLock.argtypes = [wintypes.HANDLE]
     kernel32.GlobalUnlock.argtypes = [wintypes.HANDLE]
     user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+    user32.SetClipboardData.restype = wintypes.HANDLE
 
     data = text.encode("utf-16-le") + b"\x00\x00"
     if not _open_clipboard():
         return False
     try:
-        user32.EmptyClipboard()
         hglob = kernel32.GlobalAlloc(_GMEM_MOVEABLE, len(data))
         if not hglob:
             return False
         ptr = kernel32.GlobalLock(hglob)
+        if not ptr:
+            kernel32.GlobalFree(hglob)
+            return False
         ctypes.memmove(ptr, data, len(data))
         kernel32.GlobalUnlock(hglob)
-        return bool(user32.SetClipboardData(_CF_UNICODETEXT, hglob))
+        if user32.EmptyClipboard() and user32.SetClipboardData(_CF_UNICODETEXT, hglob):
+            return True
+        kernel32.GlobalFree(hglob)
+        return False
     finally:
         user32.CloseClipboard()
+
+
+def _read_clipboard_text() -> str | None:
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    user32.GetClipboardData.restype = wintypes.HANDLE
+    kernel32.GlobalSize.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalSize.restype = ctypes.c_size_t
+    kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+    if not user32.OpenClipboard(None):
+        return None
+    try:
+        handle = user32.GetClipboardData(_CF_UNICODETEXT)
+        if not handle:
+            return None
+        n_chars = min(kernel32.GlobalSize(handle) // ctypes.sizeof(ctypes.c_wchar), 512)
+        ptr = kernel32.GlobalLock(handle)
+        if not ptr:
+            return None
+        try:
+            return ctypes.wstring_at(ptr, n_chars).split("\x00", 1)[0]
+        finally:
+            kernel32.GlobalUnlock(handle)
+    finally:
+        user32.CloseClipboard()
+
+
+def copy_codex_chat_link(hwnd: int, parse: Callable[[str], str | None]) -> str | None:
+    """用 Codex 的复制链接快捷键读取会话，并按剪贴板序号恢复原内容。"""
+    if not _HAS_WIN or not hwnd or _foreground_hwnd() != hwnd:
+        return None
+    initial = clipboard_sequence()
+    if initial is None:
+        return None
+    snap = _snapshot_clipboard()
+    copied_sequence = None
+    try:
+        if clipboard_sequence() != initial or _foreground_hwnd() != hwnd:
+            return None
+        if not snap and ctypes.windll.user32.CountClipboardFormats():
+            return None
+        _send_keys(_VK_CONTROL, _VK_ALT, _VK_L)
+        deadline = time.monotonic() + 0.65
+        while time.monotonic() < deadline and _foreground_hwnd() == hwnd:
+            changed = clipboard_sequence()
+            if changed is not None and changed != initial:
+                value = _read_clipboard_text()
+                identifier = parse(value) if value else None
+                if identifier and clipboard_sequence() == changed:
+                    copied_sequence = changed
+                    return identifier if _foreground_hwnd() == hwnd else None
+            time.sleep(0.02)
+        return None
+    finally:
+        if copied_sequence is not None:
+            _restore_clipboard(snap, expected_sequence=copied_sequence)
+        else:
+            _free_clipboard_snapshot(snap)
 
 
 def _rect_wh(rect) -> tuple[int, int, int]:
@@ -338,8 +425,13 @@ def _paste_flow(
     foreground_ok,
     browser: bool,
     submit_vks: tuple[int, ...],
+    focus_identity=None,
+    prepare_focus=None,
+    submit_action=None,
+    include_image: bool = True,
+    image_sequence: int | None = None,
 ) -> str:
-    """粘贴主流程（kimi/dsh 共用）：前台判定 → 输入框焦点启发式 →
+    """粘贴主流程：前台判定 → 确认输入框焦点 →
     剪贴板有图先贴图 → 贴文字 → submit 时按发送键 → 尽量恢复剪贴板。
     返回 ok / not_foreground / not_composer / clipboard / unavailable。"""
     if not _HAS_WIN or not text:
@@ -358,7 +450,15 @@ def _paste_flow(
             logger.info("前台不是目标应用，取消粘贴")
             return NOT_FOREGROUND
         fg = _foreground_hwnd()
-        if browser:
+        if prepare_focus is not None:
+            error = prepare_focus(fg)
+            if error is not None:
+                return error
+        identity = None
+        if focus_identity is not None:
+            identity = focus_identity(fg)
+            focused = identity is not None
+        elif browser:
             focused = _composer_focused(fg)
         else:
             focused = _composer_focused(fg, browser=False)
@@ -366,19 +466,35 @@ def _paste_flow(
             logger.info("焦点不在输入框，取消粘贴")
             return NOT_COMPOSER
 
+        def focus_unchanged() -> bool:
+            return _foreground_hwnd() == fg and (
+                focus_identity is None or focus_identity(fg) == identity
+            )
+
         snap = _snapshot_clipboard()
-        has_image = _snapshot_has_image(snap)
+        has_image = include_image and _snapshot_has_image(snap)
         try:
             if has_image:
-                _send_keys(_VK_CONTROL, _VK_V)
-                time.sleep(_IMAGE_SETTLE_SEC)
+                if not focus_unchanged():
+                    return NOT_COMPOSER
+                has_image = image_sequence is None or clipboard_sequence() == image_sequence
+                if has_image:
+                    _send_keys(_VK_CONTROL, _VK_V)
+                    logger.info("已触发剪贴板图片粘贴")
+                    time.sleep(_IMAGE_SETTLE_SEC)
             if not _set_clipboard_text(text):
                 logger.warning("写剪贴板失败")
                 return CLIPBOARD
             time.sleep(_KEY_GAP_SEC)
+            if not focus_unchanged():
+                return NOT_COMPOSER
             _send_keys(_VK_CONTROL, _VK_V)
             time.sleep(_KEY_GAP_SEC)
             if submit:
+                if not focus_unchanged():
+                    return NOT_COMPOSER
+                if submit_action is not None:
+                    return submit_action(fg, identity)
                 _send_keys(*submit_vks)
             logger.info(
                 "已粘贴进输入框（%d 字, 图=%s, 回车=%s）",
@@ -397,18 +513,34 @@ def _paste_flow(
                 pass
 
 
-def paste_into_composer(text: str, port: int, submit: bool = True) -> str:
+def paste_into_composer(
+    text: str, port: int, submit: bool = True, *, steer_session: str | None = None,
+    include_image: bool = True, image_sequence: int | None = None,
+) -> str:
     """把文字（及已复制的图）粘贴进 Kimi Web 当前焦点输入框。
 
     返回 ok / not_foreground / not_composer / clipboard / unavailable。
     不 SetForegroundWindow，不寻找输入框。
     """
+    def foreground_ok() -> bool:
+        state, sid = foreground_kimi_state(port)
+        return state != "away" and (steer_session is None or sid == steer_session)
+
+    def steer(hwnd, identity) -> str:
+        if not foreground_ok() or _foreground_hwnd() != hwnd or not _composer_focused(hwnd):
+            return NOT_COMPOSER
+        _send_keys(_VK_CONTROL, _VK_S)
+        return OK
+
     return _paste_flow(
         text,
         submit,
-        foreground_ok=lambda: foreground_kimi_state(port)[0] != "away",
+        foreground_ok=foreground_ok,
         browser=True,
         submit_vks=(_VK_RETURN,),
+        submit_action=steer if steer_session is not None else None,
+        include_image=include_image,
+        image_sequence=image_sequence,
     )
 
 
@@ -421,4 +553,23 @@ def paste_into_dsh(text: str, submit: bool, *, foreground_ok, submit_key: str = 
         foreground_ok=foreground_ok,
         browser=False,
         submit_vks=submit_key_vks(submit_key),
+    )
+
+
+def paste_into_desktop_composer(
+    text: str, submit: bool, *, foreground_ok, focus_identity, submit_action,
+    include_image: bool, prepare_focus=None, image_sequence: int | None = None,
+) -> str:
+    """使用目标应用提供的输入框身份检查和发送操作。"""
+    return _paste_flow(
+        text,
+        submit,
+        foreground_ok=foreground_ok,
+        browser=False,
+        submit_vks=(),
+        focus_identity=focus_identity,
+        prepare_focus=prepare_focus,
+        submit_action=submit_action,
+        include_image=include_image,
+        image_sequence=image_sequence,
     )

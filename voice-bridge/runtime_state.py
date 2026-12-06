@@ -35,7 +35,7 @@ SEND_LABELS = {
     SEND_COMPOSE: "输入对话框",
 }
 SEND_NOTES = {
-    SEND_FAST: "文字直达当前会话，不能配图。",
+    SEND_FAST: "发送到当前会话。Kimi Web 和 Codex 会附带剪贴板里的单张图片。",
     SEND_DIALOG: "粘贴到输入框并发送，可配图。",
     SEND_COMPOSE: "只粘贴到输入框，由你检查后再发。",
 }
@@ -43,7 +43,8 @@ SEND_NOTES = {
 TARGET_AUTO = "auto"
 TARGET_KIMI_WEB = "kimi_web"
 TARGET_DSH = "dsh"
-TARGET_MODES = (TARGET_AUTO, TARGET_KIMI_WEB, TARGET_DSH)
+TARGET_CODEX = "codex"
+TARGET_MODES = (TARGET_AUTO, TARGET_KIMI_WEB, TARGET_DSH, TARGET_CODEX)
 
 PANEL_MUTEX = "MicToAgent-panel"
 

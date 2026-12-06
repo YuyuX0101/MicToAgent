@@ -5,18 +5,23 @@ import iconUrl from "./assets/card_icon.png";
 const api = () => window.pywebview.api;
 
 const SEND_MODES = [
-  { key: "fast", label: "快速发送", tip: "文字直达当前会话，不能配图。" },
-  { key: "dialog", label: "对话框发送", tip: "粘贴到输入框并发送，可配图。" },
+  { key: "fast", label: "快速发送", tip: "直达当前会话，自动附带剪贴板里的单张图片。" },
+  { key: "dialog", label: "对话框发送", tip: "粘贴到输入框并发送。" },
   { key: "compose", label: "输入对话框", tip: "只粘贴到输入框，由你检查后再发。" },
 ];
 
 const TARGET_MODES = [
-  { key: "auto", label: "自动", tip: "看前台窗口：DSH 在前投 DSH，否则投 Kimi Web。" },
+  { key: "auto", label: "自动", tip: "按前台应用选择投递目标。" },
   { key: "kimi_web", label: "Kimi Web", tip: "只投 Kimi Web（浏览器里当前选中的会话）。" },
   { key: "dsh", label: "DSH", tip: "只投 DeepSeek Harness 桌面版。" },
+  { key: "codex", label: "Codex", tip: "投递到前台 Codex 当前会话。" },
 ];
 
-const targetDisplayName = (name) => (name === "dsh" ? "DeepSeek Harness" : "Kimi Web");
+const TARGET_NAMES = { kimi_web: "Kimi Web", dsh: "DeepSeek Harness", codex: "Codex" };
+const FAST_TIPS = {
+  codex: "无需点输入框，自动附带剪贴板里的单张图片。",
+  dsh: "文字直达当前会话，不能配图。",
+};
 
 const CLOSE_ACTIONS = [
   { key: "tray", label: "最小化到托盘", caption: "点 X 收回托盘，语音继续工作" },
@@ -182,8 +187,13 @@ function Home({ st, onMic, onMode, onTarget, onSettings }) {
   const sub =
     gate === "1" ? "对着麦克风说即可" : gate === "2" ? "松开即提交" : "点击开启收音";
 
+  const targetMode = st?.target_mode ?? "kimi_web";
+  const targetName = st?.target_name ?? "kimi_web";
+  const isCodex = targetName === "codex";
   let session, sessionDim = false;
-  if (st?.session_title) {
+  if (isCodex) {
+    session = "前台 Codex 当前会话";
+  } else if (st?.session_title) {
     session = clip(st.session_title, 24);
   } else if (st?.target === "draft") {
     session = "新建会话草稿页";
@@ -194,11 +204,10 @@ function Home({ st, onMic, onMode, onTarget, onSettings }) {
   const workspace = st?.workspace ? clip(st.workspace, 24) : "—";
   const ready = !!st?.ready;
 
-  // 投递目标说明：auto 模式点明「现在会投给谁」，手动模式复用选项说明
-  const targetMode = st?.target_mode ?? "kimi_web";
-  const targetCaption =
-    targetMode === "auto"
-      ? `现在投给 ${targetDisplayName(st?.target_name ?? "kimi_web")}`
+  const targetCaption = isCodex
+    ? st?.send_mode === "fast" ? "打开 Codex 会话即可说话" : "把光标放在 Codex 当前会话的输入框"
+    : targetMode === "auto"
+      ? `现在投给 ${TARGET_NAMES[targetName] ?? "Kimi Web"}`
       : TARGET_MODES.find((t) => t.key === targetMode)?.tip ?? "";
 
   return (
@@ -241,7 +250,15 @@ function Home({ st, onMic, onMode, onTarget, onSettings }) {
       <SectionTitle center className="pt-5">
         发送模式
       </SectionTitle>
-      <SegTabs options={SEND_MODES} value={st?.send_mode ?? "fast"} onChange={onMode} />
+      <SegTabs
+        options={SEND_MODES.map((mode) =>
+          mode.key === "fast" && FAST_TIPS[targetName]
+            ? { ...mode, tip: FAST_TIPS[targetName] }
+            : mode
+        )}
+        value={st?.send_mode ?? "fast"}
+        onChange={onMode}
+      />
 
       <SectionTitle center className="pt-4">
         投递目标

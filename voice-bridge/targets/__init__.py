@@ -6,12 +6,11 @@ Copyright 2026 MicToAgent contributors
 router 决定每句语音投给哪个 target：
 - 运行时文件 target.mode（面板切换即时生效）覆盖 config.json 的 target；
   两者都未设置时默认 kimi_web（行为与接入 DSH 前完全一致）。
-- 手动模式（kimi_web / dsh）：不看前台，直接用指定 target。
-- auto：前台窗口是 DSH → dsh；否则走 kimi 现有逻辑（含 Tailscale 远端
-  动态路由，不碰）；fallback 顺序 kimi_web → dsh（kimi 离线且 dsh 在线
-  时改投 dsh，见 fallback_dsh）。
-dsh target 在 targets/dsh.py；本包对它的引用惰性（函数内 import +
-try/except）：dsh.py 缺失或探测失败时 auto/手动都安全落回 kimi_web。
+- 手动模式（kimi_web / dsh / codex）：直接用指定 target。
+- auto：前台窗口是 Codex 或 DSH 时投对应桌面端；否则走 kimi 现有逻辑
+  （含 Tailscale 远端动态路由）；kimi 离线且 dsh 在线时改投 dsh。
+dsh target 在 targets/dsh.py，采用惰性加载；Codex 快速发送在
+targets/codex.py + codex_queue.py，使用原生队列和本次队列项的插话操作。
 """
 
 from __future__ import annotations
@@ -21,11 +20,13 @@ import logging
 
 from runtime_state import (
     TARGET_DSH,
+    TARGET_CODEX,
     TARGET_KIMI_WEB,
     TARGET_MODES,
     read_target_mode,
 )
 from targets.base import ResolvedTarget, TargetAdapter
+from targets.codex import CodexTarget
 from targets.kimi_web import KimiWebTarget
 
 logger = logging.getLogger("voice-bridge.router")
@@ -51,12 +52,17 @@ class TargetRouter:
         self._config = config
         self._notify = notify
         self._kimi = kimi
+        self._codex = CodexTarget()
         self._dsh: TargetAdapter | None = None
         self._dsh_failed = False
 
     @property
     def kimi(self) -> TargetAdapter:
         return self._kimi
+
+    @property
+    def codex(self) -> CodexTarget:
+        return self._codex
 
     def effective_mode(self) -> str:
         """当前生效的选择模式：target.mode 覆盖 config，都未设置默认 kimi_web。"""
@@ -110,16 +116,20 @@ class TargetRouter:
             return TARGET_KIMI_WEB
         if mode == TARGET_DSH:
             return TARGET_DSH if self._dsh_target() is not None else TARGET_KIMI_WEB
-        # auto：前台 DSH → dsh；否则 kimi 现有逻辑（fallback 顺序 kimi_web → dsh，
-        # kimi 始终优先；dsh 缺席时恒为 kimi_web）
+        if mode == TARGET_CODEX or self._codex.is_foreground():
+            return TARGET_CODEX
+        # auto：前台桌面目标优先，其余走 Kimi Web / DSH 的在线兜底
         if self._dsh_target() is not None and self._dsh_foreground():
             return TARGET_DSH
         return TARGET_KIMI_WEB
 
-    def choose(self) -> TargetAdapter | None:
+    def choose(self) -> TargetAdapter | CodexTarget | None:
         """收到文字时同步选定 target（不 resolve；锁定仍由 target.resolve 完成）。
         返回 None = 指定目标不可用（已弹通知），调用方放弃本句。"""
         if self.effective_mode() == TARGET_DSH and self._dsh_target() is None:
             self._notify("DSH 还没有接入，语音指令没有发出去")
             return None
-        return self._dsh if self.current_name() == TARGET_DSH else self._kimi
+        name = self.current_name()
+        if name == TARGET_CODEX:
+            return self._codex
+        return self._dsh if name == TARGET_DSH else self._kimi
